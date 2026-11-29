@@ -1,8 +1,24 @@
 /** One side of a conversation: a member of the tenant, or a client. */
 export type Party = { member: string } | { client: string }
 
-/** What is said without a message: typing, that messages up to one were read, or that a guest is now this client. */
-export type Signal = 'typing_on' | 'typing_off' | { read: string } | { moved: string }
+/** What is said without a message. megh's own: the chat opened, typing, thinking, that messages up to one were read, a
+ *  reaction to a message, or that a guest is now this client; any other is the app's own, `custom`, with its payload. */
+export type Signal =
+  | 'opened'
+  | 'typing_on'
+  | 'typing_off'
+  | 'thinking_on'
+  | 'thinking_off'
+  | { read: string }
+  | { reacted: { message: string; emoji: string } }
+  | { moved: string }
+  | { custom: unknown }
+
+/** One side's emoji on a message. */
+export interface Reaction {
+  from: Party
+  emoji: string
+}
 
 export interface Message {
   kind: 'message'
@@ -11,6 +27,9 @@ export interface Message {
   to: Party
   /** a2ui 1.0 messages, or the action a renderer sent back. */
   body: unknown
+  /** The message of the same conversation this one answers. */
+  reply_to: string | null
+  reactions: Reaction[]
   created_at: string
 }
 
@@ -37,8 +56,9 @@ export interface ChatConfig {
 
 type Outgoing = { path: string; payload: unknown }
 
-/** A client's conversation with one member: hears it over the events stream, sends over HTTP, and keeps what it
- *  cannot send until the browser is back online. */
+/** A client's conversation with one member: hears it over the events stream, says `opened` once that stream first
+ *  opens (so the member's answer cannot arrive before it is heard), sends over HTTP, and keeps what it cannot send
+ *  until the browser is back online. */
 export class Chat {
   #config: ChatConfig
   #source: EventSource
@@ -52,6 +72,7 @@ export class Chat {
     const topic = `tenants/${config.tenant}/clients/${config.client}/members/${config.member}`
     this.#source = new EventSource(`${config.events}/stream?topic=${encodeURIComponent(topic)}&history_limit=50`, { withCredentials: true })
     this.#source.addEventListener(topic, (event) => this.#deliver(JSON.parse((event as MessageEvent).data)))
+    this.#source.addEventListener('open', () => void this.send_event('opened'), { once: true })
     window.addEventListener('online', () => void this.#flush())
   }
 
@@ -63,8 +84,9 @@ export class Chat {
     this.#notices.push(listener)
   }
 
-  send(body: unknown): Promise<void> {
-    return this.#enqueue({ path: 'messages', payload: { body } })
+  /** Sends `body`; with `reply_to`, as the answer to that message. */
+  send(body: unknown, reply_to?: string): Promise<void> {
+    return this.#enqueue({ path: 'messages', payload: reply_to ? { body, reply_to } : { body } })
   }
 
   send_event(signal: Signal): Promise<void> {
@@ -76,10 +98,9 @@ export class Chat {
   }
 
   #deliver(delivery: Message | Notice): void {
+    if (delivery.kind === 'message') return this.#messages.forEach((listener) => listener(delivery))
     const mine = 'client' in delivery.from && delivery.from.client === this.#config.client
-    if (mine) return
-    if (delivery.kind === 'message') this.#messages.forEach((listener) => listener(delivery))
-    else this.#notices.forEach((listener) => listener(delivery))
+    if (!mine) this.#notices.forEach((listener) => listener(delivery))
   }
 
   #enqueue(outgoing: Outgoing): Promise<void> {

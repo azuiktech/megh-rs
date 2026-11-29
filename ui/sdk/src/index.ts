@@ -5,4 +5,4 @@ export { Events, matchTopic } from './events'
 export type { EventsConfig, EventMessage, ConnectionStatus, EventListener, StatusListener } from './events'
 
 export { Chat } from './messaging'
-export type { ChatConfig, Message, Notice, Party, Signal } from './messaging'
+export type { ChatConfig, Message, Notice, Party, Reaction, Signal } from './messaging'

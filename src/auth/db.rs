@@ -135,6 +135,7 @@ macro_rules! migrations {
             include_str!(concat!("../../migrations/", $driver, "/0009_messages.sql")),
             include_str!(concat!("../../migrations/", $driver, "/0010_attachments.sql")),
             include_str!(concat!("../../migrations/", $driver, "/0011_client_moved.sql")),
+            include_str!(concat!("../../migrations/", $driver, "/0012_reactions_replies.sql")),
         ]
     };
 }

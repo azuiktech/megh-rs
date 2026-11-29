@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-11-29
+- Web chat that renders a2ui messages: `<megh-chat>` in `@megh/a2ui` draws both sides with the a2ui renderer, with typing and thinking indicators, reactions, reply-to with quotes, and host events; a guest costs nothing until the first answer, a reload keeps the same guest and history, `identify` moves the chat to the known client; `Messaging::with_greeting` greets on `opened`; `Messaging::reply` and `Message.reply_to`; stock signals (`opened`, `typing_*`, `thinking_*`, `read`, `reacted`, `moved`) and `custom`; `Surface::quick_replies` with icons, `Surface::a2ui` for raw messages, feedback as words, icons or a slider; `messages.reactions` and `messages.reply_to` (migration 0012) (PR #338, issue #337)
+
 ## 2026-11-26
 - PostgreSQL and SQLite, the driver chosen at runtime from the URL: `Db`/`Tx` with sqlx's `query`, `query_as`, `query_scalar` and a per-driver `.postgres(...)`/`.sqlite(...)` text where SQL differs; `Array<T>` for list fields through `#[sqlx(try_from)]`; migrations under `migrations/postgres` and `migrations/sqlite`; every test runs on both drivers; sea-query and `derive(Column)` removed; the database drivers (`postgres`, `sqlite`) are the only features, axum, utoipa and the HTTP client always compiled (PR #336, issue #335)
 

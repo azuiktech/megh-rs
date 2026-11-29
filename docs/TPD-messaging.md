@@ -19,10 +19,13 @@ Decided by the user:
 - **Attachments:** the user browses for files and attaches one or more to a message, as in Slack, in a custom a2ui component of megh's own catalog (`azuik.com:megh`, an identifier only). A file is referenced as the model's file data (`fileUri`, `mimeType`, `displayName`); serving it to a model is the agent framework's (trika), not megh's. A preview is the basic catalog's `Image`, `AudioPlayer` or `Video` by media type, with a download button for every file. The routes' absolute base is set once (`with_files_at`). megh's extra a2ui components live in their own package.
 - **Client identity (11.8):** "login" is only how the browser comes to hold a token whose `sub` is the client; megh has no sign-in for clients and no `kind` field: a guest is a `clients` row with placeholder names. A guest gets its identity from a megh route, with no code in the host app. When the chat shows who the guest is, `client_id` is replaced on its messages and attachments by the matched client's and the guest is soft-deleted with the id it moved to (as Chatwoot's contact merge, Intercom's visitor conversion and Zendesk's user merge do); the browser that was the guest is then answered as that client. With no match, the guest is filled in and becomes the client. Checking who someone is (a one-time code) is the app's.
 - One feature, one PR.
+- **Web chat (#337):** a visitor on a website chats in `<megh-chat>`, both sides drawn, each message a2ui 1.0. The visitor's typed text is a surface with a `Text` component; a press is a2ui's `action`. A member may also send a2ui it already has (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`).
+- **Guests cost nothing until they answer (#337):** a visit writes no client, no session and no message. The guest id is stable across reloads, so the same history is shown and the greeting is not repeated. The guest is written when it first answers; later it moves to a known client (`identify`).
+- **Events (#337):** megh defines a few stock signals (opened, typing, thinking, read, reaction, moved); every other event and its payload is the library user's (`Custom`), in both directions.
 
 ## Built
 
-- `migrations/0009_messages.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at)`.
+- `migrations/0009_messages.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at)`; `0012_reactions_replies.sql` adds `reactions jsonb` and `reply_to uuid`.
 - `src/messaging/surface.rs`:
   - `Surface` (`new`, `text`, `title`, `subtitle`, `image`, `field`, `fields`, `rows`, `button`, `row`, `column`, `card`, `carousel`, `input`, `number`, `text_area` (a multi-line `TextField`, variant `longText`), `choice`, `calendar`, `inputs`, `filled`, `labels`, `messages`), canned `approval`, `selection`, `login`, `logout`, `times`, `date`, `range`, `intake`, `feedback(Scale)` (a rating, a comment `text_area` and Send).
   - `title` is a bold `Text` (a2ui 1.0 `Text` has only `body` and `caption`), `subtitle` a caption. `image(url, text)` is an `Image` with `text` as its description. `fields(&value)`: one `field` per property of a serializable value, in its order; a property with no value is left out. `rows(&[T])`: a header row of the property names, then one row of values per item, every cell of equal weight so the columns line up.
@@ -74,13 +77,252 @@ Decided by the user:
     - `examples/identity_known.rs` (C): the host issues `issue_client` for Ada; the browser chats and books with it as a bearer token.
   - Run live on Postgres, all five cases: each booked for the right client; after a move the guest had 0 messages and the client all of them (14), the guest row soft-deleted with `moved_to`; Grace's guest row held her name and email. Not run in a real browser or with the `ui/sdk` `Chat`; CSRF (`csrf_unless_bearer`) was not mounted in the examples.
 
+### The web chat (#337)
+
+As its developer writes it, XYZ Salon: each item of the chat (text, quick replies with icons, a product catalog with images, prices and counts, booking times with a calendar behind More, a reaction, an attachment, feedback, a client intake bound to `Client`) and the website. `// NEW` marks what #337 added. An icon name is one of the basic catalog's (a2ui 1.0 `Icon`), else an `svgPath`.
+
+Built, by file:
+- `src/messaging/surface.rs`: `Reply` and `quick_replies` (at most 13; a button with an icon has a `Row` of `Icon` and label); every button's context binds the surface's inputs and its filled data, a value the button names itself kept; `Schema::only`; `Scale::{Words, Icons, Slider}` (`Stars` removed), feedback sent as `rating`; `Surface::a2ui` keeps every message with its own surface id, renames `root` to `content` and puts the frame (its components in `createSurface.components`, the mark in `dataModel`) on a list that creates its surface.
+- `src/messaging/message.rs`: `Signal` gains `Opened`, `ThinkingOn`, `ThinkingOff`, `Reacted`, `Custom(Value)` (no longer `Copy`); `Reaction`, `Message.reactions`, `Message::action`, `Message::text`, `Action`; a reaction replaces the reactor's earlier one on that message; `with_greeting`: `on` answers `Opened` from a client with no stored messages by publishing the greeting, and stores it 1 ms before the client's first message when that is the pair's only one; `Party::id` is public; the browser's `send` route writes the guest (`answered`).
+- `src/messaging/identity.rs`: the guest route takes the client from the token cookie (any tenant-matching, valid token), else the session, else a new uuid v7 written nowhere; `answered` inserts the guest row (`ON CONFLICT DO NOTHING`) and keeps it in the session when there is one.
+- `src/auth/token.rs`: `JwtSession::decode` is `pub(crate)`. `migrations/*/0012_reactions_replies.sql` (SQLite's columns are in 0009), listed in `src/auth/db.rs`.
+- `ui/sdk/src/messaging.ts`: `Chat.on` hears both sides; `Chat` sends `opened` once its stream first opens (not before, so the member's unstored greeting cannot arrive before the browser hears; not again on a reconnect); `Signal` and `Reaction` types. `ui/a2ui/src/chat.ts`: `ChatElement` (`<megh-chat>`), exported from `@megh/a2ui`, which gains `@a2ui/lit` 0.16, `@a2ui/web_core` 0.16.1, `uuid` and `@megh/auth`.
+- Tests: `tests/messaging_surface_test.rs` (49), `tests/messaging_broker_test.rs` (22) and `tests/messaging_identity_test.rs` (13), the last two each on SQLite and Postgres; `ui/sdk/test/messaging.test.ts` (7), `ui/a2ui/test/chat.test.ts` (15).
+- Run live on Postgres over HTTP and SSE, in a browser, `<megh-chat>` bundled with Vite: visits and reloads wrote 0 clients and 0 messages; the first press wrote the guest, then the greeting, the press and the times in that order; the intake created Ada, `identify` moved 7 messages and the widget followed `moved`; Confirm booked the appointment through `appointments`; the rating and a reaction worked; a reload redrew the whole history with its read marks and reaction. With `opened` sent once the stream is open, five fresh loads each drew the greeting and stored nothing.
+
+**The server, wired once.**
+```rust
+let broker = Broker::new().with_authorizer(messaging::follows).with_history_provider(History::new(pool.clone()));
+let messaging = Messaging::new(pool.clone(), broker.clone(), salon)
+    .with_avatar(|_| Avatar::Image("https://xyzsalon.com/logo.png".into()))
+    .with_timestamp(TimeFormat("%a %H:%M"))
+    .with_read_mark(mark)
+    .with_files_at("https://api.xyzsalon.com/api/v1")
+    .with_greeting(welcome);                                    // NEW: shown to a visitor with no history; stored only once they answer
+// routes unchanged: guests(jwt), messaging::router(5 << 20, …), /events
+let replying = messaging.clone();
+messaging.on(Party::Member(agent), move |message| drop(tokio::spawn(answer(replying.clone(), agent, message))));
+messaging.on_event(Party::Member(agent), widget_events);
+```
+
+**The agent.**
+```rust
+async fn answer(messaging: Messaging, agent: Uuid, message: Message) -> Result<(), SalonError> {
+    let me = Party::Member(agent);
+    messaging.send_event(Signal::ThinkingOn, me, message.from).await?;                      // NEW: "thinking…" in the widget
+    match (message.action(), message.text()) {                                              // NEW: Message::action, Message::text
+        (Some(action), _) => messaging.send(step(&messaging, me, message.from, action).await?, me, message.from).await.map(drop)?,
+        (None, Some(text)) if text.contains("thank") =>
+            messaging.send_event(Signal::Reacted { message: message.id, emoji: "👍".into() }, me, message.from).await?,  // NEW: a reaction
+        (None, Some(text)) => messaging.send(Surface::new().text(&format!("You said \"{text}\". Pick a service to start.")), me, message.from).await.map(drop)?,
+        (None, None) => (),
+    };
+    Ok(())
+}
+
+async fn step(messaging: &Messaging, me: Party, from: Party, action: Action) -> Result<Surface, SalonError> {
+    let chosen = &action.context;                       // NEW: carries the surface's filled data too (the service chosen earlier), not only its inputs
+    match action.name.as_str() {
+        "service" => Ok(times(chosen, &open_times(chosen, today()).await?)),
+        "more_dates" => Ok(Surface::new().text("Which day suits you?").calendar("day").button("Show times", "day").filled(chosen)),
+        "day" => Ok(times(chosen, &open_times(chosen, chosen["day"].as_str()).await?)),
+        "slot" => Ok(catalog(chosen, &products().await?)),
+        "cart" => Ok(intake(chosen)),
+        "intake" => book(messaging, from, chosen).await,
+        "photos" => Ok(Surface::new().text("Got them, thank you!").attached(&[messaging.attach(price_list(), me, from).await?])),
+        "rating" => Ok(Surface::new().text("Thanks for your feedback. See you soon!")),
+        _ => Ok(Surface::new().text("Sorry, I did not get that.")),
+    }
+}
+```
+
+**The surfaces.**
+```rust
+// simple text and a quick reply of items, each with an optional icon
+fn welcome() -> Surface {
+    Surface::new()
+        .title("Welcome to XYZ Salon")
+        .text("Which service do you want to book?")
+        .quick_replies("service", &[                                         // NEW: up to 13; a press sends action "service", context {"service": "mens_haircut"}
+            Reply::new("Men's Haircut", "mens_haircut").icon("person"),
+            Reply::new("Hair Color", "hair_color").icon("favorite"),
+            Reply::new("Women's Haircut", "womens_haircut"),
+        ])
+}
+
+// booking times; More opens a calendar ("more_dates")
+fn times(chosen: &Value, slots: &[Slot]) -> Surface {
+    let shown = slots.iter().map(|slot| (slot.label.as_str(), slot.starts_at.as_str())).collect::<Vec<_>>();
+    Surface::new()
+        .text("These times are open:")
+        .choice("slot", &shown)
+        .row(|row| row.button("Book this time", "slot").button("More dates", "more_dates"))
+        .filled(chosen)
+}
+
+// a catalog of products with images and prices, a count each, then submit
+fn catalog(chosen: &Value, products: &[Product]) -> Surface {
+    Surface::new()
+        .text("Anything to take home?")
+        .carousel(|cards| products.iter().fold(cards, |cards, product| cards.card(|card| card
+            .image(&product.image_url, &product.name)
+            .title(&product.name)
+            .subtitle(&product.price)                                        // "$24.00"
+            .number("Count", &format!("cart/{}", product.id)))))
+        .button("Add to booking", "cart")
+        .filled(chosen)
+}
+
+// a client intake bound to the Client entity
+fn intake(chosen: &Value) -> Surface {
+    let who = Schema::of::<Client>().only(&["first_name", "last_name", "email", "mobile_phone"]);   // NEW: Schema::only
+    Surface::new().text("Who is the booking for?").inputs(who).button("Book", "intake").filled(chosen)
+}
+
+// booked: text, then an attachment field for the client's photos, then feedback
+async fn book(messaging: &Messaging, guest: Party, chosen: &Value) -> Result<Surface, SalonError> {
+    let person: Person = serde_json::from_value(chosen.clone())?;
+    let client = match known(&person.email).await? {
+        Some(client) => messaging.identify(guest.id(), client).await.map(|_| client)?,    // the anonymous chat moves to the known client
+        None => fill_guest(guest.id(), &person).await?,                                    // the guest becomes the client
+    };
+    let booked = create_appointment(client, chosen).await?;
+    Ok(Surface::new()
+        .text(&format!("Booked for {}. See you then!", booked.starts_at))
+        .text("Want to show us the style you have in mind?")
+        .attachment("Photos", "photos")
+        .button("Send", "photos"))
+}
+
+// feedback: words or a slider of n stops with Send, or icons such as stars, each sending its rating; the action is "rating"
+Surface::feedback(Scale::Words(&["Excellent", "Good", "Bad"]));
+Surface::feedback(Scale::Icons { icon: "star", count: 5 });                  // NEW
+Surface::feedback(Scale::Slider { stops: 10 });                              // NEW: replaces Scale::Stars, which was a slider
+```
+
+**The salon's own events.**
+```rust
+#[derive(Deserialize)]
+#[serde(tag = "name", content = "payload", rename_all = "snake_case")]
+enum Widget { Preferences { language: String }, Hidden, FullScreen }
+
+fn widget_events(notice: Notice) {
+    match notice.signal {
+        Signal::Custom(event) => match serde_json::from_value::<Widget>(event) { _ => () },   // NEW: Signal::Custom; the salon decides
+        _ => (),
+    }
+}
+```
+
+**The website.**
+```html
+<script type="module">import '@megh/a2ui'</script>
+<megh-chat id="chat" base="https://api.xyzsalon.com/api/v1" events="https://api.xyzsalon.com/events" tenant="…" member="…"></megh-chat>
+<script type="module">
+  const chat = document.getElementById('chat')
+  chat.send_event({ custom: { name: 'preferences', payload: { language: 'en' } } })
+  document.addEventListener('visibilitychange', () => document.hidden && chat.send_event({ custom: { name: 'hidden' } }))
+  chat.addEventListener('megh-event', (event) => event.detail.name === 'full_screen' && chat.requestFullscreen())
+</script>
+<style>
+  megh-chat [data-from="client"] { margin-inline-start: auto }
+</style>
+```
+The widget draws every surface above, a reaction picker on each message, the typing (`.typing`) and thinking (`.thinking`) indicators, the read marks and the composer. The host page sets a2ui's markdown renderer (`setMarkdownRenderer(renderMarkdown)` from `@a2ui/markdown-it`, for `title`'s bold), the icon font and the `--a2ui-*` colours.
+
+**Interfaces.**
+```rust
+impl Messaging {
+    pub fn with_greeting(self, greeting: fn() -> Surface) -> Self;
+}
+pub enum Signal { Opened, TypingOn, TypingOff, ThinkingOn, ThinkingOff, Read(Uuid), Reacted { message: Uuid, emoji: String }, Moved(Uuid), Custom(Value) }
+impl Message {
+    pub fn action(&self) -> Option<Action>;          // the body is a2ui's `action`
+    pub fn text(&self) -> Option<String>;            // the body is a surface of one `Text`
+}
+pub struct Action { pub name: String, pub surface_id: String, pub context: Value }
+impl Surface {
+    pub fn quick_replies(self, key: &str, replies: &[Reply]) -> Self;
+    pub fn a2ui(messages: Vec<Value>) -> Self;       // a model's own a2ui, every message kept with its surfaceId, framed
+}
+pub struct Reply { /* label, value, icon */ }
+impl Reply {
+    pub fn new(label: &str, value: &str) -> Self;
+    pub fn icon(self, name: &str) -> Self;
+}
+impl Schema {
+    pub fn only(self, names: &[&str]) -> Self;
+}
+pub enum Scale { Words(&'static [&'static str]), Icons { icon: &'static str, count: u8 }, Slider { stops: u8 } }
+```
+```ts
+// ui/a2ui/src/chat.ts, exported from @megh/a2ui, registered as <megh-chat>
+export class ChatElement extends LitElement {
+  base: string; events: string; tenant: string; member: string
+  send_event(signal: Signal): Promise<void>       // stock or { custom: { name, payload? } }
+}                                                 // dispatches 'megh-event' with a member's Custom payload
+```
+
+**Wire.**
+```json
+[{"version": "1.0", "createSurface": {"surfaceId": "0193…", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [{"id": "root", "component": "Text", "text": "Do you sell shampoo?"}]}}]
+```
+```json
+{"version": "1.0", "action": {"name": "service", "surfaceId": "0193…", "sourceComponentId": "c2", "timestamp": "2026-11-29T10:15:30.000Z",
+  "context": {"service": "mens_haircut"}, "userMessage": "Men's Haircut"}}
+```
+```json
+"opened"   "thinking_on"   {"reacted": {"message": "0193…", "emoji": "👍"}}   {"custom": {"name": "hidden"}}
+```
+
+**Identity.**
+1. First visit: the guest route puts a new guest id (uuid v7) in the signed token cookie. No `clients` row, no session row, no message. With no history the widget shows the greeting, not stored.
+2. Reload: the same cookie, the same guest id: its history, or the greeting again if it has none; nothing duplicated.
+3. First answer: the guest's `clients` row, then the greeting, then the answer are written.
+4. Intake: a known client: `identify` moves the chat there and the widget follows `moved`; none: the guest's row is filled in and is the client.
+
+**Stored.** A reaction is kept on its message (`messages.reactions`), so it shows after a reload. Opened, typing, thinking and custom events are published, not stored.
+
+**Tests.** `tests/messaging_surface_test.rs`: quick replies with and without an icon; context carries filled data; `Schema::only`; each `Scale`; `Surface::a2ui` keeps every message and id, framed. `tests/messaging_broker_test.rs`: each new signal reaches the other side; a reaction is stored and in history; `Message::action` and `Message::text`. `tests/messaging_identity_test.rs`: a visit writes no client and no session; a reload is the same guest; the first answer writes the guest, the greeting and the answer; `identify` after that. `ui/sdk/test/messaging.test.ts`: the client's own message is heard. `ui/a2ui/test/chat.test.ts`: greeting with no history; both sides drawn in order; a press posts the action; the composer posts a `Text` surface; a reaction; indicators; a custom event both ways; `moved` reconnects.
+
+### Reply-to (PRD 11.2, #337)
+
+A reply is an ordinary message with `reply_to`, the id of the message of the same pair it answers.
+```rust
+// the agent answers a message the client sent: from and to come from that message
+messaging.reply(Surface::new().text("Yes, 10:00 is free."), &question).await?;
+```
+```rust
+impl Messaging {
+    /// Sends the surface as a reply to `message`, from its recipient to its sender.
+    pub async fn reply(&self, surface: Surface, message: &Message) -> Result<Message, MessagingError>;
+}
+pub struct Message { /* … */ pub reply_to: Option<Uuid> }
+```
+```ts
+chat.send(body, replyTo)   // ui/sdk Chat: send(body: unknown, reply_to?: string)
+```
+- `POST …/members/{member_id}/messages` takes `{"body": […], "reply_to": "…"}`; a `reply_to` that is not a message of this client and member is 404.
+- Wire and history: `{"kind": "message", "id": "…", "reply_to": "…", "body": […], "reactions": [], "created_at": "…"}`; `reply_to` is `null` on a message that answers none.
+- Stored: `messages.reply_to UUID`, nullable, in `0012` beside `reactions` (SQLite's in `0009`).
+- `<megh-chat>`: a Reply button on each message; pressing it shows the quoted message above the composer (`.replying`, with a cancel ×) and the next typed text is sent with `reply_to`. A reply shows a quote of the original above it (`blockquote.reply`): its `Text` components' texts outside megh's frame (avatar, time, labels), or "a message"; clicking the quote scrolls to the original (`li[data-message]`).
+- Built in `src/messaging/message.rs` (`reply`, `Message.reply_to`; `insert` writes a message that answers another only if that one is of the same pair, else `NotFound`), `migrations/postgres/0012_reactions_replies.sql`, `migrations/sqlite/0009_messages.sql`, `ui/sdk/src/messaging.ts` and `ui/a2ui/src/chat.ts`.
+- Tests: `tests/messaging_broker_test.rs`: `reply` names the message, goes from its recipient to its sender and is in history; the browser's route keeps `reply_to` and refuses one of another pair. `ui/sdk/test/messaging.test.ts`: `send(body, reply_to)` posts it. `ui/a2ui/test/chat.test.ts`: Reply quotes the message above the composer and the typed text is sent with `reply_to`; a reply can be cancelled; a reply is drawn with a quote of the original, without the frame's avatar, time and labels.
+- Run live on Postgres in a browser: the agent's `reply` to a typed question was drawn with its quote; the visitor's Reply to that answer was sent with `reply_to` and heard by the agent; after a reload both replies kept their quotes from history.
+
 ## Decided, not built
 
-- Reply-to (PRD 11.2).
-- The web UI (11.11).
+Nothing.
 
 ## Open
 
 - A guest token keeps working until it expires (the token lifetime): a widget that misses `Moved` (offline at that moment) and sends before its next renewal stores that message under the guest. The client routes do not check that `sub` is a live client, so a member token there is taken as a client.
 - `on` subscribes in a spawned task, so a message sent in the same instant as `on` is called may not be heard live (it is in history).
 - The browser's offline queue is in memory: a page reload while offline loses it.
+- A ready-made `updateDataModel` of the whole model (`path` omitted or `/`) replaces the frame's `meta` too, so the read mark is lost on that surface.
+- `<megh-chat>` takes its client from the guest route (cases A and B); case C's bearer token is not carried by the element.
+- A guest's token lives in the cookie until it expires; a visitor who comes back after that is a new guest, the earlier unanswered greeting lost (nothing was stored).
+- The read mark's `doneAll` is not in `@a2ui/web_core` 0.16's icon list; a surface naming it fails validation and is not drawn. A name from the list or an `svgPath` works.
+- A press is not drawn, so after a reload a form shows as it was sent, not as it was filled.
+- a2ui's `ChoicePicker` binds a list: a picked value arrives in the context as `["…"]`.

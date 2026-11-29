@@ -6,22 +6,31 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "import": "./dist/index.js", "types": "./dist/index.d.ts" },
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
     "./catalog.json": "./catalog.json"
   },
-  "files": ["dist", "catalog.json"],
+  "files": [
+    "dist",
+    "catalog.json"
+  ],
   "scripts": {
     "build": "tsc",
     "test": "vitest run"
   },
   "dependencies": {
-    "@a2ui/web_core": "^0.15.0",
+    "@a2ui/lit": "^0.16.0",
+    "@a2ui/web_core": "^0.16.1",
+    "@megh/auth": "file:../sdk",
     "lit": "^3.3.3",
+    "uuid": "^14.0.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {
     "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

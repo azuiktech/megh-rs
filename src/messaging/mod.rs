@@ -9,5 +9,5 @@ pub use attachment::{File, FileData};
 
 pub(crate) use identity::{CLIENT, current};
 pub use identity::{follows, guests};
-pub use message::{Avatar, History, Icon, Message, Messaging, MessagingError, Notice, Party, ReadMark, Signal, TimeFormat, router};
-pub use surface::{Scale, Schema, Surface};
+pub use message::{Action, Avatar, History, Icon, Message, Messaging, MessagingError, Notice, Party, ReadMark, Reaction, Signal, TimeFormat, router};
+pub use surface::{Reply, Scale, Schema, Surface};

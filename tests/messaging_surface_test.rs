@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use megh::messaging::{FileData, Scale, Schema, Surface};
+use megh::messaging::{FileData, Reply, Scale, Schema, Surface};
 use serde_json::{Value, json};
 
 fn components(surface: Surface) -> Vec<Value> {
@@ -168,13 +168,34 @@ fn times_date_range_and_intake_are_the_matching_inputs() {
 }
 
 #[test]
-fn feedback_is_stars_or_words_with_a_comment() {
-    let stars = components(Surface::feedback(Scale::Stars(5)));
-    let slider = of(&stars, "Slider")[0];
-    assert_eq!((slider["min"].clone(), slider["max"].clone()), (json!(1), json!(5)));
-    assert_eq!(of(&stars, "TextField").len(), 1);
-    let words = components(Surface::feedback(Scale::Words(&["good", "ok", "poor"])));
+fn feedback_is_words_icons_or_a_slider_with_a_comment() {
+    let words = components(Surface::feedback(Scale::Words(&["Excellent", "Good", "Bad"])));
     assert_eq!(of(&words, "ChoicePicker")[0]["options"].as_array().unwrap().len(), 3);
+    let icons = components(Surface::feedback(Scale::Icons { icon: "star", count: 5 }));
+    let stars = of(&icons, "Button");
+    assert_eq!(stars.len(), 5);
+    assert!(stars.iter().all(|star| by_id(&icons, &star["child"])["component"] == "Icon" && by_id(&icons, &star["child"])["name"] == "star"));
+    let slider = components(Surface::feedback(Scale::Slider { stops: 10 }));
+    let slider = of(&slider, "Slider")[0];
+    assert_eq!((slider["min"].clone(), slider["max"].clone(), slider["value"].clone()), (json!(1), json!(10), json!({"@path": "/rating"})));
+}
+
+#[test]
+fn feedback_is_sent_as_the_action_rating() {
+    [Scale::Words(&["Excellent", "Good", "Bad"]), Scale::Slider { stops: 10 }].into_iter().for_each(|scale| {
+        let all = components(Surface::feedback(scale));
+        let send = of(&all, "Button")[0];
+        assert_eq!(send["action"]["event"]["name"], "rating");
+        assert_eq!(send["action"]["event"]["context"]["rating"], json!({"@path": "/rating"}));
+    });
+}
+
+#[test]
+fn each_feedback_icon_sends_its_own_rating_with_the_comment() {
+    let all = components(Surface::feedback(Scale::Icons { icon: "star", count: 3 }));
+    let ratings = of(&all, "Button").iter().map(|star| star["action"]["event"].clone()).collect::<Vec<_>>();
+    assert!(ratings.iter().all(|event| event["name"] == "rating" && event["context"]["comment"] == json!({"@path": "/comment"})));
+    assert_eq!(ratings.iter().map(|event| event["context"]["rating"].clone()).collect::<Vec<_>>(), [json!(1), json!(2), json!(3)]);
 }
 
 #[test]
@@ -186,7 +207,7 @@ fn a_text_area_is_a_long_text_field_bound_to_its_key() {
 
 #[test]
 fn the_feedback_comment_is_a_text_area() {
-    [Scale::Stars(5), Scale::Words(&["good", "ok", "poor"])].into_iter().for_each(|scale| {
+    [Scale::Words(&["good", "ok", "poor"]), Scale::Icons { icon: "star", count: 5 }, Scale::Slider { stops: 5 }].into_iter().for_each(|scale| {
         let all = components(Surface::feedback(scale));
         let comment = of(&all, "TextField")[0];
         assert_eq!((comment["value"].clone(), comment["variant"].clone()), (json!({"@path": "/comment"}), json!("longText")));
@@ -415,4 +436,127 @@ fn attached_files_preview_by_media_type_and_each_has_a_download_button() {
     let downloads = of(&all, "Button").iter().map(|b| b["action"]["functionCall"]["args"]["url"].clone()).collect::<Vec<_>>();
     assert_eq!(downloads, ["https://x/a", "https://x/b", "https://x/c", "https://x/d"].map(|uri| json!(format!("{uri}?download"))));
     assert!(well_formed(&all));
+}
+
+// ── Quick replies ───────────────────────────────────────────────────────────────────────────────────────────────────
+//
+// `quick_replies(key, replies)`: a row of buttons, one per reply (at most 13); a press sends the action `key` with
+// `{key: value}` in its context; a reply with an icon shows the icon before its label.
+
+fn replies() -> Surface {
+    Surface::new().quick_replies("service", &[Reply::new("Men's Haircut", "mens_haircut").icon("content_cut"), Reply::new("Hair Color", "hair_color")])
+}
+
+#[test]
+fn a_quick_reply_sends_its_key_with_its_value() {
+    let all = components(replies());
+    let events = of(&all, "Button").iter().map(|button| button["action"]["event"].clone()).collect::<Vec<_>>();
+    assert_eq!(events.iter().map(|event| event["name"].clone()).collect::<Vec<_>>(), [json!("service"), json!("service")]);
+    assert_eq!(events.iter().map(|event| event["context"]["service"].clone()).collect::<Vec<_>>(), [json!("mens_haircut"), json!("hair_color")]);
+    assert_eq!(by_id(&all, &root(&all)["children"][0])["component"], "Row");
+}
+
+#[test]
+fn a_quick_reply_shows_its_icon_before_its_label() {
+    let all = components(replies());
+    let buttons = of(&all, "Button");
+    let with_icon = by_id(&all, &buttons[0]["child"]);
+    assert_eq!(with_icon["component"], "Row");
+    let parts = children(with_icon).iter().map(|id| by_id(&all, id).clone()).collect::<Vec<_>>();
+    assert_eq!((parts[0]["component"].clone(), parts[0]["name"].clone()), (json!("Icon"), json!("content_cut")));
+    assert_eq!(parts[1]["text"], "Men's Haircut");
+    assert_eq!(by_id(&all, &buttons[1]["child"])["text"], "Hair Color");
+}
+
+#[test]
+fn there_are_at_most_thirteen_quick_replies() {
+    let many = (0..20).map(|n| Reply::new(&n.to_string(), &n.to_string())).collect::<Vec<_>>();
+    assert_eq!(of(&components(Surface::new().quick_replies("n", &many)), "Button").len(), 13);
+}
+
+// ── Filled data in a button's context ───────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_buttons_context_carries_the_filled_data_too() {
+    let all = components(Surface::new().input("Name", "name").button("Go", "go").filled(&json!({"service": "mens_haircut"})));
+    let context = of(&all, "Button")[0]["action"]["event"]["context"].clone();
+    assert_eq!(context, json!({"name": {"@path": "/name"}, "service": {"@path": "/service"}}));
+}
+
+// ── Schema::only ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn only_keeps_the_named_properties() {
+    let client = Schema::of::<megh::booking::client::Client>().only(&["first_name", "last_name", "email", "mobile_phone"]);
+    let all = components(Surface::new().inputs(client));
+    let bound = of(&all, "TextField").iter().map(|field| field["value"]["@path"].as_str().unwrap().to_string()).collect::<HashSet<_>>();
+    assert_eq!(bound, ["/first_name", "/last_name", "/email", "/mobile_phone"].map(String::from).into_iter().collect());
+}
+
+// ── A ready-made a2ui surface (Surface::a2ui) ───────────────────────────────────────────────────────────────────────
+//
+// `Surface::a2ui(messages)`: every message kept, in order, with its own surfaceId. The component `root` is renamed
+// `content` (and what names it follows); a list with `createSurface` gets the frame's `root` holding `content`.
+
+fn order() -> Vec<Value> {
+    vec![
+        json!({"version": "1.0", "createSurface": {"surfaceId": "order", "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}}),
+        json!({"version": "1.0", "updateComponents": {"surfaceId": "order", "components": [
+            {"id": "root", "component": "Column", "children": ["item", "send"]},
+            {"id": "item", "component": "Text", "text": "Shampoo"},
+            {"id": "send", "component": "Button", "child": "sendt", "action": {"event": {"name": "buy", "context": {"sku": 7}}}},
+            {"id": "sendt", "component": "Text", "text": "Buy"}
+        ]}}),
+        json!({"version": "1.0", "updateDataModel": {"surfaceId": "order", "path": "/status", "value": "open"}}),
+    ]
+}
+
+fn all_components(messages: &[Value]) -> Vec<Value> {
+    messages.iter().flat_map(|m| [m["createSurface"]["components"].clone(), m["updateComponents"]["components"].clone()]).filter_map(|c| c.as_array().cloned()).flatten().collect()
+}
+
+#[test]
+fn a_ready_made_list_keeps_every_message_in_order_with_its_own_surface_id() {
+    let messages = Surface::a2ui(order()).messages("ignored");
+    let kinds = messages.iter().map(|m| ["createSurface", "updateComponents", "updateDataModel"].into_iter().find(|kind| m.get(*kind).is_some()).unwrap()).collect::<Vec<_>>();
+    assert_eq!(kinds, ["createSurface", "updateComponents", "updateDataModel"]);
+    assert!(messages.iter().all(|m| m.as_object().unwrap().values().any(|body| body["surfaceId"] == "order")));
+    assert_eq!(messages[2]["updateDataModel"], json!({"surfaceId": "order", "path": "/status", "value": "open"}));
+}
+
+#[test]
+fn a_ready_made_root_is_renamed_content_under_the_frames_root() {
+    let all = all_components(&Surface::a2ui(order()).messages("ignored"));
+    assert_eq!(root(&all)["children"], json!(["content"]));
+    assert_eq!(by_id(&all, &json!("content"))["children"], json!(["item", "send"]));
+    assert_eq!(all.iter().filter(|c| c["id"] == "root").count(), 1);
+}
+
+#[test]
+fn a_ready_made_components_actions_are_kept_as_they_are() {
+    let all = all_components(&Surface::a2ui(order()).messages("ignored"));
+    assert_eq!(by_id(&all, &json!("send"))["action"], json!({"event": {"name": "buy", "context": {"sku": 7}}}));
+}
+
+#[test]
+fn a_root_given_in_create_surface_is_renamed_too() {
+    let created = vec![json!({"version": "1.0", "createSurface": {"surfaceId": "hi", "components": [{"id": "root", "component": "Text", "text": "Hello"}]}})];
+    let all = all_components(&Surface::a2ui(created).messages("ignored"));
+    assert_eq!(by_id(&all, &json!("content"))["text"], "Hello");
+    assert_eq!(root(&all)["children"], json!(["content"]));
+}
+
+#[test]
+fn an_update_only_list_is_renamed_and_not_framed() {
+    let update = vec![json!({"version": "1.0", "updateComponents": {"surfaceId": "order", "components": [{"id": "root", "component": "Column", "children": ["item"]}]}})];
+    let messages = Surface::a2ui(update).messages("ignored");
+    assert_eq!(messages.len(), 1);
+    let all = all_components(&messages);
+    assert_eq!(all.iter().map(|c| c["id"].clone()).collect::<Vec<_>>(), [json!("content")]);
+}
+
+#[test]
+fn a_delete_is_sent_as_it_is() {
+    let delete = vec![json!({"version": "1.0", "deleteSurface": {"surfaceId": "order"}})];
+    assert_eq!(Surface::a2ui(delete.clone()).messages("ignored"), delete);
 }

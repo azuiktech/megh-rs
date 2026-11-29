@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS messages (
     sender TEXT NOT NULL CHECK (sender IN ('client', 'member')),
     body TEXT NOT NULL,
     read_at TEXT,
+    reactions TEXT NOT NULL DEFAULT '[]',
+    reply_to BLOB,
     created_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
     PRIMARY KEY (tenant_id, id)
 );

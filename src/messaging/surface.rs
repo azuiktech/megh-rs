@@ -10,10 +10,28 @@ const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalo
 const VERSION: &str = "1.0";
 const MEGH: &str = "azuik.com:megh";
 
-/// How feedback is given: a rating from 1 to the number of stars, or one of a few words.
+/// How feedback is given: one of a few words, a row of icons (each sends its rating), or a slider of n stops.
 pub enum Scale {
-    Stars(u8),
     Words(&'static [&'static str]),
+    Icons { icon: &'static str, count: u8 },
+    Slider { stops: u8 },
+}
+
+/// A quick reply: its label, the value it answers and an icon shown before the label.
+pub struct Reply {
+    label: String,
+    value: String,
+    icon: Option<String>,
+}
+
+impl Reply {
+    pub fn new(label: &str, value: &str) -> Self {
+        Self { label: label.to_string(), value: value.to_string(), icon: None }
+    }
+
+    pub fn icon(self, name: &str) -> Self {
+        Self { icon: Some(name.to_string()), ..self }
+    }
 }
 
 /// A JSON schema of an object, whose properties become a form's inputs.
@@ -27,6 +45,13 @@ impl Schema {
         T::schemas(&mut named);
         let refs = named.into_iter().map(|(name, schema)| (name, json!(schema))).collect::<Map<_, _>>();
         Self(resolved(&json!(T::schema()), &refs))
+    }
+
+    /// The schema with only the named properties, in its own order.
+    pub fn only(self, names: &[&str]) -> Self {
+        let mut schema = self.0;
+        schema.get_mut("properties").and_then(Value::as_object_mut).into_iter().for_each(|properties| properties.retain(|name, _| names.contains(&name.as_str())));
+        Self(schema)
     }
 
     /// The schema without the named properties.
@@ -118,18 +143,33 @@ fn beneath(mut component: Value, prefix: &str) -> Value {
     component
 }
 
-/// Every button's event carries the inputs of the surface, each top-level key bound, so the action holds what was filled.
-fn answering(components: Vec<Value>) -> Vec<Value> {
-    let keys = components.iter().filter_map(|c| c["value"]["@path"].as_str()?.split('/').nth(1).map(str::to_string)).unique();
-    let context = Value::Object(keys.map(|key| (key.clone(), bound(&key))).collect());
+/// Every button's event carries the inputs and the filled data of the surface, each top-level key bound, so the action
+/// holds what was filled and chosen; a value the button names itself is kept.
+fn answering(components: Vec<Value>, data: &Value) -> Vec<Value> {
+    let inputs = components.iter().filter_map(|c| c["value"]["@path"].as_str()?.split('/').nth(1).map(str::to_string)).collect::<Vec<_>>();
+    let filled = data.as_object().into_iter().flatten().map(|(key, _)| key.clone());
+    let context = Value::Object(inputs.into_iter().chain(filled).unique().map(|key| (key.clone(), bound(&key))).collect());
     components.into_iter().map(|component| with_context(component, &context)).collect()
 }
 
 fn with_context(mut component: Value, context: &Value) -> Value {
     component.pointer_mut("/action/event").and_then(Value::as_object_mut).into_iter().for_each(|event| {
-        event.insert("context".to_string(), context.clone());
+        let named = event.get("context").cloned().unwrap_or_default();
+        event.insert("context".to_string(), merged(context.clone(), named));
     });
     component
+}
+
+/// `root` renamed `content` in a ready-made message's components, and wherever a component names it.
+fn rerooted(mut message: Value) -> Value {
+    let rename = |name: &mut Value| Some(name).filter(|name| *name == "root").into_iter().for_each(|name| *name = json!("content"));
+    ["/createSurface/components", "/updateComponents/components"].iter().for_each(|path| {
+        message.pointer_mut(path).and_then(Value::as_array_mut).into_iter().flatten().for_each(|component| {
+            ["id", "child"].iter().for_each(|key| component.get_mut(*key).into_iter().for_each(rename));
+            component.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten().for_each(rename);
+        })
+    });
+    message
 }
 
 /// What surrounds a surface when it is sent: the sender's avatar, the time shown, and the read mark's icons
@@ -168,6 +208,23 @@ impl Frame {
     fn is_empty(&self) -> bool {
         self.avatar.is_none() && self.time.is_none() && self.mark.is_none()
     }
+
+    /// The frame's components around the top-level ids: a column of them when there is nothing to frame them with.
+    fn around(&self, top: &[String]) -> Vec<Value> {
+        match self.is_empty() {
+            true => vec![json!({"id": "root", "component": "Column", "children": top})],
+            false => self.wrap(top),
+        }
+    }
+
+    /// A ready-made `createSurface` with the frame around its content and the read mark in its data model.
+    fn framing(&self, message: Value) -> Value {
+        let create = &message["createSurface"];
+        let components = create["components"].as_array().into_iter().flatten().cloned().chain(self.around(&["content".to_string()]));
+        let model = self.model(&create["dataModel"]);
+        let framed = merged(merged(create.clone(), json!({"components": components.collect::<Vec<_>>()})), model);
+        merged(message, json!({"createSurface": framed}))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -176,11 +233,18 @@ pub struct Surface {
     top: Vec<String>,
     data: Value,
     labels: Vec<String>,
+    ready: Option<Vec<Value>>,
 }
 
 impl Surface {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A model's own a2ui 1.0 messages (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`), each
+    /// kept in order with its own surface id; when sent, its `root` is renamed `content` and framed like any surface.
+    pub fn a2ui(messages: Vec<Value>) -> Self {
+        Self { ready: Some(messages), ..Self::default() }
     }
 
     /// The a2ui 1.0 messages that create the surface `surface_id` and fill it.
@@ -189,12 +253,16 @@ impl Surface {
     }
 
     pub(super) fn framed(&self, surface_id: &str, frame: &Frame) -> Vec<Value> {
+        match &self.ready {
+            Some(messages) => messages.iter().cloned().map(rerooted).map(|message| framed_ready(message, frame)).collect(),
+            None => self.built(surface_id, frame),
+        }
+    }
+
+    fn built(&self, surface_id: &str, frame: &Frame) -> Vec<Value> {
         let (top, labels) = self.labelled();
-        let outer = match frame.is_empty() {
-            true => vec![json!({"id": "root", "component": "Column", "children": top})],
-            false => frame.wrap(&top),
-        };
-        let components = answering(outer.into_iter().chain(labels).chain(self.components.clone()).collect());
+        let outer = frame.around(&top);
+        let components = answering(outer.into_iter().chain(labels).chain(self.components.clone()).collect(), &self.data);
         let create = merged(json!({"surfaceId": surface_id, "catalogId": CATALOG, "sendDataModel": true}), frame.model(&self.data));
         vec![
             json!({"version": VERSION, "createSurface": create}),
@@ -312,6 +380,25 @@ impl Surface {
     pub fn filled(self, data: &impl Serialize) -> Self {
         let data = merged(self.data.clone(), serde_json::to_value(data).unwrap_or_default());
         Self { data, ..self }
+    }
+
+    /// A row of buttons, one per reply (at most 13); a press sends the action `key` with `{key: value}` in its context.
+    pub fn quick_replies(self, key: &str, replies: &[Reply]) -> Self {
+        self.row(|row| replies.iter().take(13).fold(row, |row, reply| row.reply(key, reply)))
+    }
+
+    fn reply(self, key: &str, reply: &Reply) -> Self {
+        let id = self.next_id();
+        let action = json!({"event": {"name": key, "context": {key: reply.value}, "userMessage": reply.label}});
+        let button = json!({"id": id, "component": "Button", "child": format!("{id}t"), "action": action});
+        let label = json!({"id": format!("{id}t"), "component": "Text", "text": reply.label});
+        let shown = reply.icon.iter().map(|icon| {
+            let icon = json!({"id": format!("{id}i"), "component": "Icon", "name": icon});
+            let row = json!({"id": format!("{id}r"), "component": "Row", "children": [format!("{id}i"), format!("{id}t")]});
+            vec![merged(button.clone(), json!({"child": format!("{id}r")})), row, icon]
+        });
+        let parts = shown.into_iter().flatten().chain(reply.icon.is_none().then(|| button.clone())).chain([label]).collect();
+        self.push(id, parts)
     }
 
     /// Strings shown with the message.
@@ -432,11 +519,28 @@ impl Surface {
         Self::new().inputs(client).button("Send", "submit")
     }
 
+    /// A rating and a comment, sent as the action `rating`; with icons, each icon sends its own rating.
     pub fn feedback(scale: Scale) -> Self {
-        let rated = match scale {
-            Scale::Stars(stars) => Self::new().leaf("Slider", json!({"label": "Rating", "min": 1, "max": stars, "value": bound("rating")})),
-            Scale::Words(words) => Self::new().choice("rating", &words.iter().map(|word| (*word, *word)).collect::<Vec<_>>()),
-        };
-        rated.text_area("Comment", "comment").button("Send", "submit")
+        match scale {
+            Scale::Words(words) => Self::new().choice("rating", &words.iter().map(|word| (*word, *word)).collect::<Vec<_>>()).text_area("Comment", "comment").button("Send", "rating"),
+            Scale::Slider { stops } => Self::new().leaf("Slider", json!({"label": "Rating", "min": 1, "max": stops, "value": bound("rating")})).text_area("Comment", "comment").button("Send", "rating"),
+            Scale::Icons { icon, count } => Self::new().text_area("Comment", "comment").row(|row| (1..=count).fold(row, |row, rating| row.rated(icon, rating))),
+        }
+    }
+
+    fn rated(self, icon: &str, rating: u8) -> Self {
+        let id = self.next_id();
+        let action = json!({"event": {"name": "rating", "context": {"rating": rating}, "userMessage": rating.to_string()}});
+        let button = json!({"id": id, "component": "Button", "child": format!("{id}i"), "action": action});
+        let shown = json!({"id": format!("{id}i"), "component": "Icon", "name": icon});
+        self.push(id, vec![button, shown])
+    }
+}
+
+/// A ready-made message as it is sent: one that creates its surface gets the frame.
+fn framed_ready(message: Value, frame: &Frame) -> Value {
+    match message.get("createSurface") {
+        Some(_) => frame.framing(message),
+        None => message,
     }
 }

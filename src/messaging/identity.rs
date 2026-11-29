@@ -1,5 +1,6 @@
-//! Client identity: a guest is a client with placeholder names, kept in the browser's session; when the chat shows who
-//! the guest is, its messages and attachments move to that client and the guest is soft-deleted with where it moved.
+//! Client identity: a guest is an id in the browser's token cookie and costs nothing until it answers; then it is a
+//! client with placeholder names, kept in the browser's session. When the chat shows who the guest is, its messages and
+//! attachments move to that client and the guest is soft-deleted with where it moved.
 
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
@@ -16,7 +17,7 @@ use uuid::Uuid;
 use super::message::{Messaging, MessagingError, Party, Signal, scope};
 use crate::Topic;
 use crate::auth::rest::AppContext;
-use crate::auth::{AccessToken, JwtSession};
+use crate::auth::{AccessToken, JWT_COOKIE, JwtSession};
 
 /// The session key of the browser's client: the tenant and the client.
 pub(crate) const CLIENT: &str = "client";
@@ -30,12 +31,15 @@ pub(crate) async fn current(pool: &Db, tenant_id: Uuid, client: Uuid) -> Result<
         .await
 }
 
-async fn new_guest(pool: &Db, tenant_id: Uuid) -> Result<Uuid, sqlx::Error> {
-    Db::query_scalar("INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, $2, 'Guest', 'Guest', 'Guest') RETURNING id")
+/// A client's answer: the guest it is, written if it is not yet, and kept in the browser's session for renewal.
+pub(super) async fn answered(pool: &Db, session: Option<Session>, tenant_id: Uuid, client: Uuid) -> Result<(), MessagingError> {
+    Db::query("INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, $2, 'Guest', 'Guest', 'Guest') ON CONFLICT DO NOTHING")
         .bind(tenant_id)
-        .bind(Uuid::now_v7())
-        .fetch_one(pool)
-        .await
+        .bind(client)
+        .execute(pool)
+        .await?;
+    stream::iter(session.map(Ok)).try_for_each(|session| async move { session.insert(CLIENT, (tenant_id, client)).await }).await?;
+    Ok(())
 }
 
 impl Messaging {
@@ -92,8 +96,8 @@ struct Guest {
     client_id: Uuid,
 }
 
-/// The browser's client in the tenant: the one its session holds (or the client it moved to), or a new guest; sets
-/// the token cookie for it.
+/// The browser's client in the tenant: the one its token cookie or its session holds (or the client it moved to), or
+/// else a new guest, written nowhere until it answers; sets the token cookie for it.
 #[utoipa::path(
     post,
     path = "/tenants/{tenant_id}/guests",
@@ -108,15 +112,13 @@ async fn guest(
     jar: CookieJar,
     Path(tenant_id): Path<Uuid>,
 ) -> Result<(CookieJar, Json<Guest>), MessagingError> {
+    let tenant = tenant_id.to_string();
+    let carried = jar.get(JWT_COOKIE).and_then(|cookie| jwt.decode(cookie.value()).ok()).filter(|token| token.aud.contains(&tenant)).map(|token| token.sub);
     let kept: Option<(Uuid, Uuid)> = session.get(CLIENT).await?;
-    let known = match kept.filter(|(tenant, _)| *tenant == tenant_id) {
-        Some((_, client)) => current(&ctx.pool, tenant_id, client).await?,
-        None => None,
-    };
+    let known = carried.or(kept.filter(|(tenant, _)| *tenant == tenant_id).map(|(_, client)| client));
     let client_id = match known {
-        Some(client) => client,
-        None => new_guest(&ctx.pool, tenant_id).await?,
+        Some(client) => current(&ctx.pool, tenant_id, client).await?.unwrap_or(client),
+        None => Uuid::now_v7(),
     };
-    session.insert(CLIENT, (tenant_id, client_id)).await?;
     Ok((jwt.client_cookie(jar, tenant_id, client_id)?, Json(Guest { client_id })))
 }

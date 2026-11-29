@@ -82,3 +82,5 @@ function placed(tagName: string, place: Place): CustomElementConstructor {
   customElements.define(tagName, Placed);
   return Placed;
 }
+
+export { ChatElement } from './chat';

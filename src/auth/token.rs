@@ -73,7 +73,7 @@ impl JwtSession {
         Self { encoding: EncodingKey::from_secret(secret), decoding: DecodingKey::from_secret(secret), validation, ttl, tenants: Tenants::new(pool.clone()), pool }
     }
 
-    fn decode(&self, jwt: &str) -> Result<AccessToken, jsonwebtoken::errors::Error> {
+    pub(crate) fn decode(&self, jwt: &str) -> Result<AccessToken, jsonwebtoken::errors::Error> {
         decode::<AccessToken>(jwt, &self.decoding, &self.validation).map(|token| token.claims)
     }
 

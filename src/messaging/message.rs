@@ -176,7 +176,7 @@ impl Delivery {
 pub enum MessagingError {
     #[error("messages go between a client and a member")]
     NotAPair,
-    #[error("no such file")]
+    #[error("no such file or message")]
     NotFound,
     #[error(transparent)]
     File(#[from] std::io::Error),

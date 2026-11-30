@@ -19,7 +19,7 @@ pub enum TenantError {
 /// The tenant aggregate: tenants with their members, grants, invitations and auto-join domains.
 #[derive(Clone)]
 pub struct Tenants {
-    pool: Db,
+    pub(super) pool: Db,
     lifecycle: Option<Lifecycle>,
 }
 

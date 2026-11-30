@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS clients (
     deleted_at TEXT,
     role TEXT,
     moved_to BLOB,
+    grants TEXT,
     PRIMARY KEY (tenant_id, id)
 );
 

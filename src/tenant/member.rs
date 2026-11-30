@@ -25,9 +25,7 @@ impl<'r> sqlx::FromRow<'r, $row> for Member {
     fn from_row(row: &'r $row) -> Result<Self, sqlx::Error> {
         use sqlx::Row;
         let grants: Option<String> = row.try_get("grants")?;
-        let grants = grants
-            .map_or(Ok(None), |text| serde_json::from_str::<Option<Vec<String>>>(&text))
-            .map_err(|e| sqlx::Error::ColumnDecode { index: "grants".into(), source: Box::new(e) })?;
+        let grants = grants.as_deref().map(super::roles::parsed).transpose()?;
         Ok(Self {
             id: row.try_get("id")?,
             tenant_id: row.try_get("tenant_id")?,

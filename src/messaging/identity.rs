@@ -33,7 +33,7 @@ pub(crate) async fn current(pool: &Db, tenant_id: Uuid, client: Uuid) -> Result<
 
 /// A client's answer: the guest it is, written if it is not yet, and kept in the browser's session for renewal.
 pub(super) async fn answered(pool: &Db, session: Option<Session>, tenant_id: Uuid, client: Uuid) -> Result<(), MessagingError> {
-    Db::query("INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, $2, 'Guest', 'Guest', 'Guest') ON CONFLICT DO NOTHING")
+    Db::query("INSERT INTO clients (tenant_id, id, first_name, last_name, name, role) VALUES ($1, $2, 'Guest', 'Guest', 'Guest', 'guest') ON CONFLICT DO NOTHING")
         .bind(tenant_id)
         .bind(client)
         .execute(pool)
@@ -120,5 +120,5 @@ async fn guest(
         Some(client) => current(&ctx.pool, tenant_id, client).await?.unwrap_or(client),
         None => Uuid::now_v7(),
     };
-    Ok((jwt.client_cookie(jar, tenant_id, client_id)?, Json(Guest { client_id })))
+    Ok((jwt.client_cookie(jar, tenant_id, client_id).await?, Json(Guest { client_id })))
 }

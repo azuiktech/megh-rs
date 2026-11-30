@@ -23,7 +23,8 @@ use uuid::Uuid;
 use super::http::USER_ID;
 use super::{AccessToken, Grant};
 use crate::messaging::{CLIENT, current};
-use crate::tenant::{Member, Tenants};
+use crate::tenant::roles::parsed;
+use crate::tenant::{Member, TenantError, Tenants};
 
 pub const JWT_COOKIE: &str = "jwt_token";
 const ISSUER: &str = "megh";
@@ -50,8 +51,17 @@ pub struct IssuedToken {
     pub scope: Vec<Grant>,
 }
 
-/// What a client's token may do: only the client routes of messaging.
-const CLIENT_GRANTS: [&str; 5] = ["members:read", "messages:create", "events:create", "attachments:create", "attachments:read"];
+/// A token could not be made: the party's grants could not be read, or the token could not be signed.
+#[derive(Debug, thiserror::Error)]
+pub enum TokenError {
+    #[error(transparent)]
+    Tenant(#[from] TenantError),
+    #[error(transparent)]
+    Signing(#[from] jsonwebtoken::errors::Error),
+}
+
+/// The role a guest not yet written holds.
+const GUEST: &str = "guest";
 
 /// Signing key, token lifetime and the pool the renewal reads memberships and clients from.
 #[derive(Clone)]
@@ -77,29 +87,48 @@ impl JwtSession {
         decode::<AccessToken>(jwt, &self.decoding, &self.validation).map(|token| token.claims)
     }
 
-    /// A token for `member`; a non-empty `requested` narrows its grants to those given.
-    pub fn issue(&self, member: &Member, requested: &[Grant]) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
+    /// A token for `member` carrying `grants`; a non-empty `requested` narrows them to those given.
+    pub fn issue(&self, member: &Member, grants: &[String], requested: &[Grant]) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
         let mut token = AccessToken::new(member, self.ttl);
-        if !requested.is_empty() {
-            token.scope = requested.iter().map(Grant::as_str).collect::<Vec<_>>().join(" ");
-        }
+        token.scope = match requested {
+            [] => grants.join(" "),
+            _ => requested.iter().map(Grant::as_str).collect::<Vec<_>>().join(" "),
+        };
+        self.signed(token)
+    }
+
+    /// A token for a client of the tenant carrying its role's grants and its own; a guest not yet written holds the
+    /// `guest` role's.
+    pub async fn issue_client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<IssuedToken, TokenError> {
+        let client: Option<(Option<String>, Option<String>)> = Db::query_as("SELECT role, grants FROM clients WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant_id)
+            .bind(client_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(TenantError::from)?;
+        let (role, own) = client.unwrap_or((Some(GUEST.into()), None));
+        let own = own.as_deref().map(parsed).transpose().map_err(TenantError::from)?.unwrap_or_default();
+        let grants = self.tenants.grants(tenant_id, role.as_deref(), &own).await?;
+        let now = get_current_timestamp();
+        let tenant = tenant_id.to_string();
+        let scope = grants.join(" ");
+        Ok(self.signed(AccessToken { sub: client_id, iss: ISSUER.into(), aud: vec![tenant], exp: now + self.ttl.as_secs(), iat: now, client_id: ISSUER.into(), scope })?)
+    }
+
+    fn signed(&self, token: AccessToken) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
         let jwt = encode(&Header::default(), &token, &self.encoding)?;
         Ok(IssuedToken { jwt, expires_in: self.ttl, scope: token.grants() })
     }
 
-    /// A token for a client of the tenant, carrying only the client routes' grants.
-    pub fn issue_client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
-        let now = get_current_timestamp();
-        let scope = [format!("tenants:read:{tenant_id}")].into_iter().chain(CLIENT_GRANTS.map(str::to_string)).collect::<Vec<_>>().join(" ");
-        let tenant = tenant_id.to_string();
-        let token = AccessToken { sub: client_id, iss: ISSUER.into(), aud: vec![tenant], exp: now + self.ttl.as_secs(), iat: now, client_id: ISSUER.into(), scope };
-        let jwt = encode(&Header::default(), &token, &self.encoding)?;
-        Ok(IssuedToken { jwt, expires_in: self.ttl, scope: token.grants() })
+    /// The grants `member` holds: its role's in the tenant, then its own.
+    pub(crate) async fn grants(&self, member: &Member) -> Result<Vec<String>, TenantError> {
+        self.tenants.grants(member.tenant_id, Some(&member.role), &member.grants).await
     }
 
     /// The jar with the client's token cookie added.
-    pub(crate) fn client_cookie(&self, jar: CookieJar, tenant_id: Uuid, client_id: Uuid) -> Result<CookieJar, jsonwebtoken::errors::Error> {
-        self.issue_client(tenant_id, client_id).map(|issued| jar.add(cookie(issued.jwt, self.ttl)))
+    pub(crate) async fn client_cookie(&self, jar: CookieJar, tenant_id: Uuid, client_id: Uuid) -> Result<CookieJar, TokenError> {
+        let issued = self.issue_client(tenant_id, client_id).await?;
+        Ok(jar.add(cookie(issued.jwt, self.ttl)))
     }
 
     /// A new token from the session: the user's first membership, or else the session's client (or the client it
@@ -115,14 +144,15 @@ impl JwtSession {
 
     async fn member_token(&self, user_id: Uuid) -> Result<IssuedToken, StatusCode> {
         let member = self.tenants.memberships(user_id).await.map_err(internal)?.into_iter().next().ok_or(StatusCode::UNAUTHORIZED)?;
-        self.issue(&member, &[]).map_err(internal)
+        let grants = self.grants(&member).await.map_err(internal)?;
+        self.issue(&member, &grants, &[]).map_err(internal)
     }
 
     async fn client_token(&self, session: &Session) -> Result<IssuedToken, StatusCode> {
         let (tenant_id, kept): (Uuid, Uuid) = session.get(CLIENT).await.map_err(internal)?.ok_or(StatusCode::UNAUTHORIZED)?;
         let client_id = current(&self.pool, tenant_id, kept).await.map_err(internal)?.ok_or(StatusCode::UNAUTHORIZED)?;
         session.insert(CLIENT, (tenant_id, client_id)).await.map_err(internal)?;
-        self.issue_client(tenant_id, client_id).map_err(internal)
+        self.issue_client(tenant_id, client_id).await.map_err(internal)
     }
 }
 

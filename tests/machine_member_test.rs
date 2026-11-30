@@ -74,7 +74,7 @@ async fn a_token_issued_for_the_machine_enters_its_tenant_and_no_other(pool: Db)
     let (acme, globex) = (tenant(&pool, "Acme").await, tenant(&pool, "Globex").await);
     let member = UserRepo::new(&pool).machine(acme, "workflows", grants(acme)).await.unwrap();
     let jwt = JwtSession::new(SECRET, Duration::from_secs(300), pool.clone());
-    let token = jwt.issue(&member, &[]).unwrap().jwt;
+    let token = jwt.issue(&member, &member.grants, &[]).unwrap().jwt;
     let app = Router::new()
         .route("/tenants/{tenant_id}/invoices", get(|| async { "ok" }))
         .layer(from_fn(megh::authorizer))

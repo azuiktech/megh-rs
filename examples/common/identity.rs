@@ -77,13 +77,17 @@ impl Salon {
         let messaging = Messaging::new(pool, broker, tenant).with_files_at(&format!("{url}/api/v1"));
         let (heard, inbox) = unbounded_channel();
         messaging.on(Party::Member(agent.id), move |message| heard.send(message).unwrap_or(()));
-        let token = jwt.issue(&agent, &[])?.jwt;
+        let token = jwt.issue(&agent, &agent.grants, &[])?.jwt;
         let empty = Self { tenant, url, jwt, messaging, agent: agent.id, ada: Uuid::nil(), token, http: reqwest::Client::new(), inbox, haircut: String::new(), stylists: Vec::new() };
         empty.furnished().await
     }
 
-    /// The service, two stylists, a chair, weekday hours and Ada, made through the API as the agent.
+    /// What the salon lets its guests and clients do: chat with its members. Then the service, two stylists, a chair,
+    /// weekday hours and Ada, a client, made through the API as the agent.
     async fn furnished(self) -> Fallible<Self> {
+        let chat = json!({"grants": ["tenants:read", "members:read", "messages:create", "events:create", "attachments:create", "attachments:read"]});
+        self.api("PUT", "roles/guest", chat.clone()).await?;
+        self.api("PUT", "roles/client", chat).await?;
         let stylist = |name: &str| json!({"first_name": name, "last_name": "Stylist", "name": name, "role": "stylist"});
         let mia = self.id("providers", stylist("Mia")).await?;
         let sam = self.id("providers", stylist("Sam")).await?;
@@ -91,7 +95,7 @@ impl Salon {
         let weekdays = "DTSTART;TZID=UTC:20260105T000000\nRRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR";
         self.id("schedules", json!({"name": "Open", "recurrence": weekdays, "starts_at": "09:00:00", "ends_at": "17:00:00"})).await?;
         let haircut = self.id("services", json!({"name": "Haircut", "steps": [{"duration": "PT30M", "provider1": "stylist"}], "price": 40000000, "currency": "USD"})).await?;
-        let ada = self.id("clients", json!({"first_name": "Ada", "last_name": "Lovelace", "name": "Ada Lovelace", "email": "ada@example.com"})).await?;
+        let ada = self.id("clients", json!({"first_name": "Ada", "last_name": "Lovelace", "name": "Ada Lovelace", "email": "ada@example.com", "role": "client"})).await?;
         Ok(Self { ada: ada.parse()?, haircut, stylists: vec![("Mia".into(), mia), ("Sam".into(), sam)], ..self })
     }
 
@@ -218,7 +222,7 @@ fn next_weekday() -> NaiveDate {
 /// The host app: the public guest route, the messaging and booking routes signed in by token, and the event stream.
 fn app(pool: Db, broker: Broker, jwt: JwtSession, url: &str) -> Router {
     let (guests, _) = megh::messaging::guests(jwt.clone()).split_for_parts();
-    let (api, _) = megh::messaging::router(5 << 20, &format!("{url}/api/v1")).merge(megh::booking::router()).split_for_parts();
+    let (api, _) = megh::messaging::router(5 << 20, &format!("{url}/api/v1")).merge(megh::booking::router()).merge(megh::tenant::router()).split_for_parts();
     let signed = Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
         .nest_service("/events", events_router(Arc::new(broker.clone())))

@@ -183,7 +183,7 @@ pub enum MessagingError {
     #[error(transparent)]
     Session(#[from] tower_sessions::session::Error),
     #[error(transparent)]
-    Token(#[from] jsonwebtoken::errors::Error),
+    Token(#[from] crate::auth::TokenError),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }

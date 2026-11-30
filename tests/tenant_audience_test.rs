@@ -51,7 +51,8 @@ dual!(a_token_is_refused_on_another_tenants_route);
 async fn a_token_is_refused_on_another_tenants_route(pool: Db) {
     let (mine, other) = (Uuid::now_v7(), Uuid::now_v7());
     let jwt = JwtSession::new(SECRET, Duration::from_secs(300), pool);
-    let issued = jwt.issue(&member(mine), &[]).unwrap();
+    let member = member(mine);
+    let issued = jwt.issue(&member, &member.grants, &[]).unwrap();
     let app = routes().layer(from_fn_with_state(jwt, jwt_session)).layer(SessionManagerLayer::new(MemoryStore::default()));
 
     assert_eq!(status(&app, mine, Some(&issued.jwt)).await, StatusCode::OK);

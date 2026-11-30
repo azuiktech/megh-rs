@@ -11,7 +11,7 @@ use common::{Browser, Fallible, Salon};
 #[tokio::main]
 async fn main() -> Fallible<()> {
     let mut salon = Salon::open().await?;
-    let token = salon.jwt.issue_client(salon.tenant, salon.ada)?.jwt;
+    let token = salon.jwt.issue_client(salon.tenant, salon.ada).await?.jwt;
     let mut browser = Browser::signed_in(&salon, salon.ada, token).await?;
     browser.say("I'd like to book a haircut").await?;
     salon.heard().await?;

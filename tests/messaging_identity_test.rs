@@ -14,7 +14,8 @@ use axum::{Extension, Router};
 use megh::auth::rest::AppContext;
 use megh::auth::{AccessToken, JWT_COOKIE, JwtSession, jwt_session};
 use megh::messaging::{File, Messaging, MessagingError, Notice, Party, Signal, Surface};
-use megh::{Broker, Topic, authorizer};
+use megh::tenant::Role;
+use megh::{Broker, Tenants, Topic, authorizer};
 use serde_json::{Value, json};
 use megh::Db;
 use tokio::sync::mpsc::{UnboundedReceiver as Receiver, unbounded_channel as channel};
@@ -25,12 +26,21 @@ use uuid::Uuid;
 const SECRET: &[u8] = b"identity-test-secret-of-32-bytes!";
 const BASE: &str = "https://app.example.com/api/v1";
 
+/// What a tenant lets its guests and clients do: chat with its members.
+const CHAT: [&str; 6] = ["tenants:read", "members:read", "messages:create", "events:create", "attachments:create", "attachments:read"];
+
+/// A tenant whose `guest` and `client` roles may chat.
 async fn tenant(pool: &Db, name: &str) -> Uuid {
-    Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap()
+    let tenant = Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap();
+    let chat: Vec<String> = CHAT.iter().map(|grant| grant.to_string()).collect();
+    for role in ["guest", "client"] {
+        Tenants::new(pool.clone()).put_role(Role { tenant_id: tenant, name: role.into(), grants: chat.clone() }).await.unwrap();
+    }
+    tenant
 }
 
 async fn client(pool: &Db, tenant: Uuid, name: &str) -> Uuid {
-    Db::query_scalar("INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, $2, $3, $3, $3) RETURNING id")
+    Db::query_scalar("INSERT INTO clients (tenant_id, id, first_name, last_name, name, role) VALUES ($1, $2, $3, $3, $3, 'client') RETURNING id")
         .bind(tenant)
         .bind(Uuid::now_v7())
         .bind(name)
@@ -95,17 +105,17 @@ fn notices(messaging: &Messaging, me: Party) -> Receiver<Notice> {
     rx
 }
 
-dual!(a_known_client_gets_a_token_that_carries_only_the_client_routes);
-async fn a_known_client_gets_a_token_that_carries_only_the_client_routes(pool: Db) {
+dual!(a_known_client_gets_a_token_that_carries_its_roles_grants);
+async fn a_known_client_gets_a_token_that_carries_its_roles_grants(pool: Db) {
     let salon = tenant(&pool, "Salon").await;
     let ada = client(&pool, salon, "Ada").await;
     let app = app(pool.clone(), Broker::new());
 
-    let issued = jwt(&pool).issue_client(salon, ada).unwrap();
+    let issued = jwt(&pool).issue_client(salon, ada).await.unwrap();
     let sent = call(&app, &format!("/api/v1/tenants/{salon}/members/{}/messages", Uuid::now_v7()), "", Some(&issued.jwt), json!({"body": {"text": "hi"}})).await;
 
     let scope = issued.scope.iter().map(|grant| grant.as_str().to_string()).collect::<Vec<_>>();
-    assert_eq!(scope, [format!("tenants:read:{salon}"), "members:read".into(), "messages:create".into(), "events:create".into(), "attachments:create".into(), "attachments:read".into()]);
+    assert_eq!(scope, CHAT);
     assert_eq!(sent.status(), StatusCode::OK);
     assert_eq!(stored(&pool, ada).await, 1);
 }
@@ -116,7 +126,7 @@ async fn a_known_clients_token_is_refused_in_another_tenant(pool: Db) {
     let ada = client(&pool, salon, "Ada").await;
     let app = app(pool.clone(), Broker::new());
 
-    let issued = jwt(&pool).issue_client(salon, ada).unwrap();
+    let issued = jwt(&pool).issue_client(salon, ada).await.unwrap();
     let sent = call(&app, &format!("/api/v1/tenants/{spa}/members/{}/messages", Uuid::now_v7()), "", Some(&issued.jwt), json!({"body": {}})).await;
 
     assert_eq!(sent.status(), StatusCode::FORBIDDEN);
@@ -161,13 +171,13 @@ async fn the_first_answer_writes_the_guest(pool: Db) {
     let answered = say(&app, salon, Uuid::now_v7(), &token, "hello").await;
 
     assert_eq!(answered.status(), StatusCode::OK);
-    let names: (String, String, String) = Db::query_as("SELECT first_name, last_name, name FROM clients WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL")
+    let names: (String, String, String, Option<String>) = Db::query_as("SELECT first_name, last_name, name, role FROM clients WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL")
         .bind(salon)
         .bind(guest)
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(names, ("Guest".into(), "Guest".into(), "Guest".into()));
+    assert_eq!(names, ("Guest".into(), "Guest".into(), "Guest".into(), Some("guest".into())));
     assert_eq!(stored(&pool, guest).await, 1);
     say(&app, salon, Uuid::now_v7(), &token, "again").await;
     assert_eq!(guests(&pool, salon).await, 1);

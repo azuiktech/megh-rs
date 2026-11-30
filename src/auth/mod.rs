@@ -33,6 +33,6 @@ pub mod rest;
 pub mod crud;
 pub mod filter;
 
-pub use token::{csrf_unless_bearer, jwt_session, JwtSession, JWT_COOKIE};
+pub use token::{csrf_unless_bearer, jwt_session, JwtSession, TokenError, JWT_COOKIE};
 
 pub use http::{auth_router, AuthMeResponse, AuthUser, FromRef, MeghAuthState};

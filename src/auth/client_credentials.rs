@@ -42,8 +42,10 @@ async fn token(
     let Form(request) = request.map_err(|_| TokenError::bad(BasicErrorResponseType::InvalidRequest))?;
     (request.grant_type == "client_credentials").then_some(()).ok_or(TokenError::bad(BasicErrorResponseType::UnsupportedGrantType))?;
     let requested: Vec<Grant> = request.scope.unwrap_or_default().split_whitespace().map(Grant::new).collect();
-    requested.iter().all(|grant| member.has_grant(grant)).then_some(()).ok_or(TokenError::bad(BasicErrorResponseType::InvalidScope))?;
-    let issued = jwt.issue(&member, &requested).map_err(internal)?;
+    let grants = jwt.grants(&member).await.map_err(internal)?;
+    let held: Vec<Grant> = grants.iter().map(Grant::new).collect();
+    Grant::covered(&held, &requested).then_some(()).ok_or(TokenError::bad(BasicErrorResponseType::InvalidScope))?;
+    let issued = jwt.issue(&member, &grants, &requested).map_err(internal)?;
     let mut body = BasicTokenResponse::new(AccessToken::new(issued.jwt), BasicTokenType::Bearer, EmptyExtraTokenFields {});
     body.set_expires_in(Some(&issued.expires_in));
     body.set_scopes(Some(issued.scope.iter().map(|grant| Scope::new(grant.as_str().into())).collect()));

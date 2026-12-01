@@ -28,7 +28,7 @@ fn grants(tenant: Uuid) -> Vec<String> {
 }
 
 async fn machines(pool: &Db) -> i64 {
-    Db::query_scalar("SELECT count(*) FROM tenant_members WHERE role = 'machine'").fetch_one(pool).await.unwrap()
+    Db::query_scalar("SELECT count(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE u.provider = 'megh'").fetch_one(pool).await.unwrap()
 }
 
 dual!(the_first_call_creates_the_machine_member_with_its_grants);
@@ -37,7 +37,7 @@ async fn the_first_call_creates_the_machine_member_with_its_grants(pool: Db) {
 
     let member = UserRepo::new(&pool).machine(acme, "workflows", grants(acme)).await.unwrap();
 
-    assert_eq!((member.tenant_id, member.role.as_str(), member.grants), (acme, "machine", grants(acme)));
+    assert_eq!((member.tenant_id, member.role, member.grants), (acme, None, grants(acme)));
     let (provider, name): (String, String) = Db::query_as("SELECT provider, display_name FROM users WHERE id = $1").bind(member.user_id).fetch_one(&pool).await.unwrap();
     assert_eq!((provider.as_str(), name.as_str()), ("megh", "workflows"));
 }

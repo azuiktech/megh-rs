@@ -161,7 +161,7 @@ impl<'a> UserRepo<'a> {
     }
 
     /// A machine in `tenant_id` holding `grants`: a user (the client id as account id and email, the bcrypt of the secret
-    /// as password) and its membership (role `machine`), in one statement. As for any member, the grants must include
+    /// as password) and its membership (no role), in one statement. As for any member, the grants must include
     /// `tenants:read:{tenant_id}` for the `authorizer` to let its token into the tenant's routes.
     pub async fn register_machine(&self, tenant_id: Uuid, name: &str, grants: Vec<String>) -> Result<Registered, PasswordError> {
         let client_id = Uuid::now_v7().to_string();
@@ -181,7 +181,7 @@ impl<'a> UserRepo<'a> {
         .execute(&mut transaction)
         .await?;
         let member: crate::tenant::Member = crate::Db::query_as(
-            "INSERT INTO tenant_members (tenant_id, user_id, role, grants, id, joined_at) VALUES ($1, $2, 'machine', $3, $4, $5) RETURNING *",
+            "INSERT INTO tenant_members (tenant_id, user_id, grants, id, joined_at) VALUES ($1, $2, $3, $4, $5) RETURNING *",
         )
         .bind(tenant_id)
         .bind(user_id)
@@ -211,7 +211,7 @@ impl<'a> UserRepo<'a> {
     async fn named_machine(&self, tenant_id: Uuid, name: &str) -> Result<Option<crate::tenant::Member>, sqlx::Error> {
         crate::Db::query_as(
             "SELECT m.* FROM tenant_members m JOIN users u ON u.id = m.user_id
-             WHERE m.tenant_id = $1 AND m.role = 'machine' AND u.provider = $2 AND u.display_name = $3 AND u.deleted_at IS NULL
+             WHERE m.tenant_id = $1 AND u.provider = $2 AND u.display_name = $3 AND u.deleted_at IS NULL
              ORDER BY m.joined_at LIMIT 1",
         )
         .bind(tenant_id)

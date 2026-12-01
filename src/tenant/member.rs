@@ -12,7 +12,7 @@ pub struct Member {
     pub id: Uuid,
     pub tenant_id: Uuid,
     pub user_id: Uuid,
-    pub role: String,
+    pub role: Option<String>,
     pub grants: Vec<String>,
     pub joined_at: DateTime<Utc>,
     pub invited_by: Option<Uuid>,
@@ -65,7 +65,7 @@ mod tests {
             id: Uuid::now_v7(),
             tenant_id: Uuid::now_v7(),
             user_id: Uuid::now_v7(),
-            role: "member".to_string(),
+            role: None,
             joined_at: Utc::now(),
             invited_by: None,
             grants: vec![

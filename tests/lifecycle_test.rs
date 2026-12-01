@@ -85,7 +85,7 @@ async fn creating_a_tenant_runs_the_function_with_the_created_tenant(pool: Db) {
 
     let tenant = Tenants::new(pool.clone()).with_lifecycle(Some(record)).create("Acme", owner).await.unwrap();
 
-    assert_eq!(seen(&pool).await, [("tenant created".to_string(), tenant.id)]);
+    assert_eq!(seen(&pool).await, [("tenant created".to_string(), tenant.id), ("member added".to_string(), tenant.id)]);
 }
 
 dual!(a_failing_function_fails_the_create_and_the_tenant_stays);

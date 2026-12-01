@@ -475,7 +475,7 @@ impl Messaging {
     /// Who `me` is to the broker's authorizer: `me` in this tenant, never sent anywhere, so it is not signed.
     fn listener(&self, me: Party) -> AccessToken {
         let tenant = self.tenant_id.to_string();
-        AccessToken { sub: me.id(), iss: "megh".into(), aud: vec![tenant], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() }
+        AccessToken { sub: me.id(), iss: "megh".into(), aud: vec![tenant], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] }
     }
 
     /// Follows `me`'s topics on the broker and hands the deliveries from the other side to `consume`.
@@ -628,7 +628,7 @@ async fn send(
     session: Option<Extension<Session>>,
     Input(posted): Input<Posted>,
 ) -> Result<Json<Message>, MessagingError> {
-    super::identity::answered(&ctx.pool, session.map(|Extension(session)| session), posted.tenant_id, token.sub).await?;
+    super::identity::answered(&ctx.pool, session.map(|Extension(session)| session), posted.tenant_id, token.sub, token.roles.first().map(String::as_str)).await?;
     let messaging = Messaging::new(ctx.pool, broker, posted.tenant_id);
     Ok(Json(messaging.store(posted.body, Party::Client(token.sub), Party::Member(posted.member_id), posted.reply_to).await?))
 }

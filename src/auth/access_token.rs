@@ -17,6 +17,9 @@ pub struct AccessToken {
     pub client_id: String,
     #[serde(default)]
     pub scope: String,
+    /// RFC 9068 §2.2.3.1: the party's role in the tenant, when it has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
 }
 
 impl AccessToken {

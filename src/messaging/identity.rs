@@ -31,11 +31,13 @@ pub(crate) async fn current(pool: &Db, tenant_id: Uuid, client: Uuid) -> Result<
         .await
 }
 
-/// A client's answer: the guest it is, written if it is not yet, and kept in the browser's session for renewal.
-pub(super) async fn answered(pool: &Db, session: Option<Session>, tenant_id: Uuid, client: Uuid) -> Result<(), MessagingError> {
-    Db::query("INSERT INTO clients (tenant_id, id, first_name, last_name, name, role) VALUES ($1, $2, 'Guest', 'Guest', 'Guest', 'guest') ON CONFLICT DO NOTHING")
+/// A client's answer: the guest it is, written with `role` (its token's) if it is not yet, and kept in the browser's
+/// session for renewal.
+pub(super) async fn answered(pool: &Db, session: Option<Session>, tenant_id: Uuid, client: Uuid, role: Option<&str>) -> Result<(), MessagingError> {
+    Db::query("INSERT INTO clients (tenant_id, id, first_name, last_name, name, role) VALUES ($1, $2, 'Guest', 'Guest', 'Guest', $3) ON CONFLICT DO NOTHING")
         .bind(tenant_id)
         .bind(client)
+        .bind(role)
         .execute(pool)
         .await?;
     stream::iter(session.map(Ok)).try_for_each(|session| async move { session.insert(CLIENT, (tenant_id, client)).await }).await?;

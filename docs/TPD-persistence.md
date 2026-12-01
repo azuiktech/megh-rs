@@ -63,7 +63,7 @@ tx.commit().await?;
 
 ### Migrations
 
-`migrations/postgres`: unchanged. `migrations/sqlite`: the same tables, keys and columns; uuid is a 16-byte BLOB with a v7 default made in SQL, a time RFC 3339 text, jsonb / decimals / arrays text, citext `COLLATE NOCASE`; columns added by later PostgreSQL migrations are in their `CREATE TABLE` (every script runs again on each start). `reservations` keeps `starts_at`/`ends_at` where PostgreSQL keeps the `during` range.
+`migrations/postgres/0001_initial.sql`: the schema, one script. `migrations/sqlite/0001_initial.sql`: the same tables, keys and columns; uuid is a 16-byte BLOB with a v7 default made in SQL, a time RFC 3339 text, jsonb / decimals / arrays text, citext `COLLATE NOCASE`; each script runs again on each start, so every statement is idempotent. `reservations` keeps `starts_at`/`ends_at` where PostgreSQL keeps the `during` range.
 
 ### `sqlx_type!` (`megh-derive/src/sqlx_type.rs`, `src/lib.rs`)
 

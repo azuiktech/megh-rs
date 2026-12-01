@@ -1,7 +1,7 @@
 # TPD — Authentication & Authorization
 
 **Status:** F1–F11 and F13–F24 shipped (F12 is superseded by F16). Features are not delivered in number order.
-**Modules:** `src/auth`, `src/account`, `src/tenant`, `ui/sdk/src/auth.ts`, `migrations/0001_auth.sql`.
+**Modules:** `src/auth`, `src/account`, `src/tenant`, `ui/sdk/src/auth.ts`, `migrations/{postgres,sqlite}/0001_initial.sql`.
 **Depends on:** `#[entity]` (`src/auth/entity.rs`) for `User` (2026-11-19: `User` is one struct with the profile fields, `id` and the timestamps; `UserProfile` and `Entity<ID, T>` are gone).
 
 This is the living design for everything that answers "who is calling" (authentication) and "may they do this" (authorization). Change-level detail belongs in `CHANGELOG.md`; this document changes when the feature's shape changes.
@@ -64,7 +64,7 @@ pac4j's `csrfCheck` is an app-level double-submit check on POSTs. Its OAuth clie
 | `tenant_members` | `id`, `tenant_id`, `user_id`, `role`, `grants` (text, JSON array), `joined_at`, `invited_by` | unique `(tenant_id, user_id)`; keeps a foreign key to `tenants` (cascade) where the table was renamed from `org_members`; `user_id` has no FK (was `org_members`) |
 | `users` | `id`, `account_id`, `provider`, `email`, `password_hash`, `display_name`, `photo_url`, `created_at`, `updated_at` | unique `(account_id, provider)`, unique `email` (F10; before F10: `subject` instead of `account_id`/`provider`, unique) |
 | `connected_accounts` | `account_id`, `provider`, `email`, `access_token`, `refresh_token`, `token_type`, `expiry`, `created_at`, `updated_at`, `disconnected_at` | PK `(account_id, provider)`; no `user_id` |
-| `sessions` | `id`, `user_id`, `token_hash`, `expires_at`, `user_agent`, `ip_address`, `metadata JSONB`, `created_at`, `updated_at` | FK `user_id` → `users` (cascade); unique `token_hash`. Created by migration 0004, unused since F16 |
+| `sessions` | `id`, `user_id`, `token_hash`, `expires_at`, `user_agent`, `ip_address`, `metadata JSONB`, `created_at`, `updated_at` | FK `user_id` → `users` (cascade); unique `token_hash`. Created by the initial migration, unused since F16 |
 | `tower_sessions.session` | `id text`, `data bytea`, `expiry_date timestamptz` | created by the app calling `PostgresStore::migrate()` (F16) |
 
 `megh::migrate(&pool)` runs every migration; `examples/server.rs` uses `sqlx::migrate!`. Migrations are idempotent because databases are shared with megh-go in practice (`kyrios` holds both stacks' tables).

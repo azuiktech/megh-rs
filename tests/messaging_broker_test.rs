@@ -198,7 +198,7 @@ async fn a_reconnecting_browser_catches_up_from_the_database(pool: Db) {
 fn app(pool: Db, broker: Broker, tenant: Uuid, client: Uuid) -> Router {
     let (api, _) = megh::messaging::router(1 << 20, "https://app.example.com/api/v1").split_for_parts();
     let grants = [format!("tenants:read:{tenant}"), "members:*".into(), "messages:*".into(), "events:*".into()].map(Grant::new).to_vec();
-    let token = AccessToken { sub: client, iss: "megh".into(), aud: vec![tenant.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() };
+    let token = AccessToken { sub: client, iss: "megh".into(), aud: vec![tenant.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] };
     Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
         .layer(Extension(grants))

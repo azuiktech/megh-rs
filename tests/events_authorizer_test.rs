@@ -16,7 +16,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 fn token(sub: Uuid) -> AccessToken {
-    AccessToken { sub, iss: "megh".into(), aud: vec![Uuid::now_v7().to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() }
+    AccessToken { sub, iss: "megh".into(), aud: vec![Uuid::now_v7().to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] }
 }
 
 /// Only `public/` topics are open, to anyone.

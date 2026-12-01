@@ -69,7 +69,7 @@ impl Salon {
         pool.migrate().await?;
         let tenant: Uuid = Db::query_scalar("INSERT INTO tenants (name) VALUES ('Salon') RETURNING id").fetch_one(&pool).await?;
         let agent = UserRepo::new(&pool).machine(tenant, &format!("agent-{tenant}"), vec!["*".into()]).await?;
-        let jwt = JwtSession::new(b"identity-example-secret-32-bytes", Duration::from_secs(900), pool.clone());
+        let jwt = JwtSession::new(b"identity-example-secret-32-bytes", Duration::from_secs(900), pool.clone()).with_mint(guest);
         let broker = Broker::new().with_authorizer(megh::messaging::follows).with_history_provider(History::new(pool.clone()));
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
@@ -217,6 +217,11 @@ pub fn action(message: &Message) -> Value {
 fn next_weekday() -> NaiveDate {
     let today = Utc::now().date_naive();
     today.iter_days().skip(1).find(|day| day.weekday().num_days_from_monday() < 5).unwrap_or(today)
+}
+
+/// The salon gives every client minted, before it is stored, its `guest` role.
+fn guest(_: Db, _: Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>, megh::LifecycleError>> + Send>> {
+    Box::pin(async { Ok(Some("guest".into())) })
 }
 
 /// The host app: the public guest route, the messaging and booking routes signed in by token, and the event stream.

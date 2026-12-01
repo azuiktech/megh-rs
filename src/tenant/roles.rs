@@ -76,12 +76,12 @@ impl Tenants {
     }
 
     /// Gives the tenant's member `id` the permit; false when the tenant has no such member.
-    pub(crate) async fn permit_member(&self, tenant_id: Uuid, id: Uuid, permit: &Permit) -> Result<bool, TenantError> {
+    pub async fn permit_member(&self, tenant_id: Uuid, id: Uuid, permit: &Permit) -> Result<bool, TenantError> {
         self.permit("UPDATE tenant_members SET role = $3, grants = $4 WHERE tenant_id = $1 AND id = $2", tenant_id, id, permit).await
     }
 
     /// Gives the tenant's live client `id` the permit; false when the tenant has no such client.
-    pub(crate) async fn permit_client(&self, tenant_id: Uuid, id: Uuid, permit: &Permit) -> Result<bool, TenantError> {
+    pub async fn permit_client(&self, tenant_id: Uuid, id: Uuid, permit: &Permit) -> Result<bool, TenantError> {
         self.permit("UPDATE clients SET role = $3, grants = $4 WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL", tenant_id, id, permit).await
     }
 

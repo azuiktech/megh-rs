@@ -29,11 +29,11 @@ const BASE: &str = "https://app.example.com/api/v1";
 /// What a tenant lets its guests and clients do: chat with its members.
 const CHAT: [&str; 6] = ["tenants:read", "members:read", "messages:create", "events:create", "attachments:create", "attachments:read"];
 
-/// A tenant whose `guest` and `client` roles may chat.
+/// A tenant whose `walk-in` and `client` roles may chat.
 async fn tenant(pool: &Db, name: &str) -> Uuid {
     let tenant = Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap();
     let chat: Vec<String> = CHAT.iter().map(|grant| grant.to_string()).collect();
-    for role in ["guest", "client"] {
+    for role in ["walk-in", "client"] {
         Tenants::new(pool.clone()).put_role(Role { tenant_id: tenant, name: role.into(), grants: chat.clone() }).await.unwrap();
     }
     tenant
@@ -49,8 +49,13 @@ async fn client(pool: &Db, tenant: Uuid, name: &str) -> Uuid {
         .unwrap()
 }
 
+/// The business gives every client minted the role `walk-in`.
+fn walk_in(_: Db, _: Uuid) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>, megh::LifecycleError>> + Send>> {
+    Box::pin(async { Ok(Some("walk-in".into())) })
+}
+
 fn jwt(pool: &Db) -> JwtSession {
-    JwtSession::new(SECRET, Duration::from_secs(300), pool.clone())
+    JwtSession::new(SECRET, Duration::from_secs(300), pool.clone()).with_mint(walk_in)
 }
 
 fn app(pool: Db, broker: Broker) -> Router {
@@ -177,7 +182,7 @@ async fn the_first_answer_writes_the_guest(pool: Db) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(names, ("Guest".into(), "Guest".into(), "Guest".into(), Some("guest".into())));
+    assert_eq!(names, ("Guest".into(), "Guest".into(), "Guest".into(), Some("walk-in".into())));
     assert_eq!(stored(&pool, guest).await, 1);
     say(&app, salon, Uuid::now_v7(), &token, "again").await;
     assert_eq!(guests(&pool, salon).await, 1);
@@ -271,7 +276,7 @@ async fn only_a_live_guest_is_identified(pool: Db) {
 dual!(a_client_follows_only_its_own_topics);
 async fn a_client_follows_only_its_own_topics(_pool: Db) {
     let (salon, spa, ada, bob) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    let token = AccessToken { sub: ada, iss: "megh".into(), aud: vec![salon.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() };
+    let token = AccessToken { sub: ada, iss: "megh".into(), aud: vec![salon.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] };
     let topic = |tenant: Uuid, client: Uuid| Topic::new(format!("tenants/{tenant}/clients/{client}/members/*"));
 
     assert!(megh::messaging::follows(Some(&token), &topic(salon, ada)));
@@ -284,7 +289,7 @@ async fn a_client_follows_only_its_own_topics(_pool: Db) {
 dual!(a_member_follows_only_the_topics_it_is_on);
 async fn a_member_follows_only_the_topics_it_is_on(_pool: Db) {
     let (salon, spa, mia, sam, ada) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    let token = AccessToken { sub: mia, iss: "megh".into(), aud: vec![salon.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() };
+    let token = AccessToken { sub: mia, iss: "megh".into(), aud: vec![salon.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] };
     let topic = |tenant: Uuid, client: &str, member: Uuid| Topic::new(format!("tenants/{tenant}/clients/{client}/members/{member}"));
 
     assert!(megh::messaging::follows(Some(&token), &topic(salon, "*", mia)));

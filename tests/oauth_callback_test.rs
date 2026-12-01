@@ -253,7 +253,7 @@ async fn a_first_login_creates_a_tenant_owned_by_the_user_with_every_grant(pool:
     let me: Value = serde_json::from_str(&body(get_page(&app, "/auth/me", &cookie).await).await).unwrap();
     let memberships = me["memberships"].as_array().unwrap();
     assert_eq!(memberships.len(), 1);
-    assert_eq!((memberships[0]["role"].as_str(), memberships[0]["grants"].clone()), (Some("owner"), json!(["*"])));
+    assert_eq!((memberships[0]["role"].as_str(), memberships[0]["grants"].clone()), (None, json!(["*"])));
     assert_eq!(memberships[0]["user_id"], me["user"]["id"]);
     let named: Option<String> = Db::query_scalar("SELECT name FROM tenants").fetch_one(&pool).await.unwrap();
     assert_eq!(named.as_deref(), Some("ann@example.com"));

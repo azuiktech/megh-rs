@@ -67,9 +67,9 @@ async fn registering_makes_a_machine_user_with_one_membership_and_a_hashed_secre
         Db::query_as("SELECT provider, account_id, email, password_hash FROM users").fetch_one(&pool).await.unwrap();
     assert_eq!((provider.as_str(), account_id.as_str(), email.as_str()), ("megh", registered.client_id.as_str(), registered.client_id.as_str()));
     assert!(hash.starts_with("$2") && !hash.contains(&registered.secret));
-    let (member_tenant, role, grants): (Uuid, String, String) =
+    let (member_tenant, role, grants): (Uuid, Option<String>, String) =
         Db::query_as("SELECT tenant_id, role, grants FROM tenant_members").fetch_one(&pool).await.unwrap();
-    assert_eq!((member_tenant, role.as_str(), grants.as_str()), (tenant, "machine", r#"["invoices:read"]"#));
+    assert_eq!((member_tenant, role, grants.as_str()), (tenant, None, r#"["invoices:read"]"#));
 }
 
 dual!(the_secret_is_traded_for_an_access_token_the_api_accepts_as_a_bearer_token);

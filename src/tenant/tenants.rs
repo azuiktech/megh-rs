@@ -41,7 +41,8 @@ impl Tenants {
             .await?)
     }
 
-    /// A new tenant with `owner` as its first member (role `owner`, grants `["*"]`), in one transaction.
+    /// A new tenant with `owner` as its first member (no role, grants `["*"]`), in one transaction; then the lifecycle
+    /// function runs on the tenant created and on the member added.
     pub async fn create(&self, name: &str, owner: Uuid) -> Result<Tenant, TenantError> {
         let mut transaction = self.pool.begin().await?;
         let tenant: Tenant = Db::query_as("INSERT INTO tenants (id, name, created_by) VALUES ($1, $2, $3) RETURNING *")
@@ -50,14 +51,15 @@ impl Tenants {
             .bind(owner)
             .fetch_one(&mut transaction)
             .await?;
-        Db::query("INSERT INTO tenant_members (id, tenant_id, user_id, role, grants) VALUES ($1, $2, $3, 'owner', '[\"*\"]')")
+        let member: Member = Db::query_as("INSERT INTO tenant_members (id, tenant_id, user_id, grants) VALUES ($1, $2, $3, '[\"*\"]') RETURNING *")
             .bind(Uuid::now_v7())
             .bind(tenant.id)
             .bind(owner)
-            .execute(&mut transaction)
+            .fetch_one(&mut transaction)
             .await?;
         transaction.commit().await?;
         notify(self.lifecycle, &self.pool, Change::TenantCreated(tenant.clone())).await.map_err(TenantError::Lifecycle)?;
+        notify(self.lifecycle, &self.pool, Change::MemberAdded(member)).await.map_err(TenantError::Lifecycle)?;
         Ok(tenant)
     }
 }

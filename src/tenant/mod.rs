@@ -7,7 +7,7 @@ pub mod roles;
 mod routes;
 pub mod tenants;
 
-pub use lifecycle::{Change, Lifecycle, LifecycleError};
+pub use lifecycle::{Change, Lifecycle, LifecycleError, Mint};
 pub use member::Member;
 pub use model::Tenant;
 pub use roles::{Permit, Role};

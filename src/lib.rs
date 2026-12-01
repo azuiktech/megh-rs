@@ -69,5 +69,5 @@ pub use account::{AccountAuth, AccountError, Accounts, Connections, Secret};
 pub use account::connections_router;
 
 pub use tenant::{Member, Tenant};
-pub use tenant::{Change, Lifecycle, LifecycleError, TenantError, Tenants};
+pub use tenant::{Change, Lifecycle, LifecycleError, Mint, TenantError, Tenants};
 

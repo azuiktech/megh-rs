@@ -118,31 +118,3 @@ async fn a_client_has_an_optional_role(pool: Db) {
     let (status, got) = call(&app, "GET", &item, Value::Null).await;
     assert_eq!((status, got["role"].clone()), (StatusCode::OK, Value::Null));
 }
-
-postgres!(existing_clients_have_no_role_after_the_migration);
-async fn existing_clients_have_no_role_after_the_migration(pool: Db) {
-    let mine = tenant(&pool).await;
-    common::raw(&pool, "ALTER TABLE clients DROP COLUMN IF EXISTS role").await.unwrap();
-    let id: Uuid = Db::query_scalar(
-        "INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, uuidv7(), 'Old', 'Client', 'Old') RETURNING id",
-    ).sqlite("INSERT INTO clients (tenant_id, id, first_name, last_name, name) VALUES ($1, (unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))), 'Old', 'Client', 'Old') RETURNING id",)
-    .bind(mine)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    pool.migrate().await.unwrap();
-
-    let app = app(pool, mine);
-    let (status, old) = call(
-        &app,
-        "GET",
-        &format!("/api/v1/tenants/{mine}/clients/{id}"),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{old}");
-    assert_eq!(
-        (old["name"].clone(), old["role"].clone()),
-        (json!("Old"), Value::Null)
-    );
-}

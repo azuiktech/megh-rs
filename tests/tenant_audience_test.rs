@@ -27,7 +27,7 @@ fn member(tenant: Uuid) -> Member {
         id: Uuid::now_v7(),
         tenant_id: tenant,
         user_id: Uuid::now_v7(),
-        role: "member".into(),
+        role: None,
         grants: vec!["tenants:read:*".into(), "invoices:*".into()],
         joined_at: Utc::now(),
         invited_by: None,

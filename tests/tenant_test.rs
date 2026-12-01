@@ -70,7 +70,7 @@ async fn memberships_reads_rows_written_directly(pool: Db) {
     let grants: Vec<_> = members.iter().map(|m| m.grants.clone()).collect();
     assert_eq!(grants, [vec![], vec!["invoices:read".to_string()], vec![]]);
     assert!(members.windows(2).all(|pair| pair[0].joined_at < pair[1].joined_at));
-    assert!(members.iter().all(|m| m.user_id == user && m.role == "member"));
+    assert!(members.iter().all(|m| m.user_id == user && m.role.is_none()));
 }
 
 dual!(a_tenant_keeps_a_contact_and_an_address);
@@ -118,6 +118,6 @@ async fn a_created_tenant_has_its_owner_as_first_member_with_every_grant(pool: D
     assert_eq!((tenant.name.as_deref(), tenant.created_by), (Some("Ann's"), Some(owner)));
     let members = Tenants::new(pool).memberships(owner).await.unwrap();
     assert_eq!(members.len(), 1);
-    assert_eq!((members[0].tenant_id, members[0].role.as_str()), (tenant.id, "owner"));
+    assert_eq!((members[0].tenant_id, members[0].role.as_deref()), (tenant.id, None));
     assert_eq!(members[0].grants, ["*"]);
 }

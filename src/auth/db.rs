@@ -124,19 +124,7 @@ impl Db {
 macro_rules! migrations {
     ($driver:literal) => {
         [
-            include_str!(concat!("../../migrations/", $driver, "/0001_auth.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0002_audit.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0003_tenant.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0004_booking.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0005_billing.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0006_products.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0007_connections.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0008_connection_spec.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0009_messages.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0010_attachments.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0011_client_moved.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0012_reactions_replies.sql")),
-            include_str!(concat!("../../migrations/", $driver, "/0013_roles.sql")),
+            include_str!(concat!("../../migrations/", $driver, "/0001_initial.sql")),
         ]
     };
 }

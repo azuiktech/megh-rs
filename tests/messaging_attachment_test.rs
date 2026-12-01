@@ -52,7 +52,7 @@ async fn files_go_between_a_client_and_a_member_and_stay_in_their_tenant(pool: D
 fn app(pool: Db, tenant: Uuid, client: Uuid, cap: usize) -> Router {
     let (api, _) = megh::messaging::router(cap, BASE).split_for_parts();
     let grants = [format!("tenants:read:{tenant}"), "members:*".into(), "messages:*".into(), "events:*".into(), "attachments:*".into()].map(Grant::new).to_vec();
-    let token = AccessToken { sub: client, iss: "megh".into(), aud: vec![tenant.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new() };
+    let token = AccessToken { sub: client, iss: "megh".into(), aud: vec![tenant.to_string()], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] };
     Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
         .layer(Extension(grants))

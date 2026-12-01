@@ -17,7 +17,7 @@ fn member(grants: &str) -> Member {
         id: Uuid::now_v7(),
         tenant_id: Uuid::now_v7(),
         user_id: Uuid::now_v7(),
-        role: "member".to_string(),
+        role: None,
         joined_at: Utc::now(),
         invited_by: None,
         grants: grants.split(' ').filter(|g| !g.is_empty()).map(String::from).collect(),

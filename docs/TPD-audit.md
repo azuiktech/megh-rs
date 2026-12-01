@@ -1,7 +1,7 @@
 # TPD — Audit
 
 **Status:** A1 shipped. Ports megh-go's row-change audit triggers (Postgres only).
-**Modules:** `src/auth/audit.rs`, `migrations/0002_audit.sql`.
+**Modules:** `src/auth/audit.rs`, `migrations/{postgres,sqlite}/0001_initial.sql`.
 
 > 2026-11-19: the trigger API (`Audit`, `AuditTrigger`, `AuditEntry`) is removed. `crud` writes the audit row in the transaction of the change, per entity (`#[entity(audit = shared | per_table | "table")]`), on PostgreSQL and SQLite, into the same tables and row shape as migration 0002 (see TPD-persistence.md). The migration and its trigger functions stay in the database, unused.
 
@@ -13,7 +13,7 @@
 
 ## 2. How it works
 
-A trigger on a table writes every insert, update and delete to an audit table: the table name, the row's key as `record_id`, the action, the actor, the old and new row as JSON, and a timestamp. Migration 0007 creates megh-go's `audit_entries` table (same columns and indexes as its GORM AutoMigrate; checked against a real megh-go database) and three SQL functions:
+A trigger on a table writes every insert, update and delete to an audit table: the table name, the row's key as `record_id`, the action, the actor, the old and new row as JSON, and a timestamp. The initial migration creates megh-go's `audit_entries` table (same columns and indexes as its GORM AutoMigrate; checked against a real megh-go database) and three SQL functions:
 
 - `megh_audit()`: the one trigger function every audited table shares (megh-go creates one function per table; the recorded data is the same). It writes with `clock_timestamp()`, so changes inside one transaction have distinct times.
 - `megh_audit_install(table, audit_table, trigger_name, key)`: creates the audit table (`LIKE audit_entries INCLUDING ALL`) and the trigger, each only when missing. Every name goes through `format('%I')`, which closes the `Sprintf` injection risk in megh-go (review item G10).

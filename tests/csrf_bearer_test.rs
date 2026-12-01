@@ -33,7 +33,7 @@ fn token() -> String {
         id: Uuid::now_v7(),
         tenant_id: Uuid::now_v7(),
         user_id: Uuid::now_v7(),
-        role: "machine".into(),
+        role: None,
         grants: vec!["invoices:create".into()],
         joined_at: Utc::now(),
         invited_by: None,

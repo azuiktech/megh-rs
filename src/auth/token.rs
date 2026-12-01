@@ -24,7 +24,7 @@ use super::http::USER_ID;
 use super::{AccessToken, Grant};
 use crate::messaging::{CLIENT, current};
 use crate::tenant::roles::parsed;
-use crate::tenant::{Member, TenantError, Tenants};
+use crate::tenant::{LifecycleError, Member, Mint, TenantError, Tenants};
 
 pub const JWT_COOKIE: &str = "jwt_token";
 const ISSUER: &str = "megh";
@@ -40,6 +40,7 @@ impl AccessToken {
             iat: now,
             client_id: ISSUER.into(),
             scope: member.grants.join(" "),
+            roles: member.role.iter().cloned().collect(),
         }
     }
 }
@@ -58,10 +59,9 @@ pub enum TokenError {
     Tenant(#[from] TenantError),
     #[error(transparent)]
     Signing(#[from] jsonwebtoken::errors::Error),
+    #[error("the app's mint function failed: {0}")]
+    Mint(LifecycleError),
 }
-
-/// The role a guest not yet written holds.
-const GUEST: &str = "guest";
 
 /// Signing key, token lifetime and the pool the renewal reads memberships and clients from.
 #[derive(Clone)]
@@ -72,6 +72,7 @@ pub struct JwtSession {
     ttl: Duration,
     tenants: Tenants,
     pool: Db,
+    mint: Option<Mint>,
 }
 
 impl JwtSession {
@@ -80,7 +81,12 @@ impl JwtSession {
         validation.set_issuer(&[ISSUER]);
         validation.validate_aud = false;
         validation.leeway = 0;
-        Self { encoding: EncodingKey::from_secret(secret), decoding: DecodingKey::from_secret(secret), validation, ttl, tenants: Tenants::new(pool.clone()), pool }
+        Self { encoding: EncodingKey::from_secret(secret), decoding: DecodingKey::from_secret(secret), validation, ttl, tenants: Tenants::new(pool.clone()), pool, mint: None }
+    }
+
+    /// Asks `mint` for the role of each client minted, before it is stored.
+    pub fn with_mint(self, mint: Mint) -> Self {
+        Self { mint: Some(mint), ..self }
     }
 
     pub(crate) fn decode(&self, jwt: &str) -> Result<AccessToken, jsonwebtoken::errors::Error> {
@@ -97,22 +103,36 @@ impl JwtSession {
         self.signed(token)
     }
 
-    /// A token for a client of the tenant carrying its role's grants and its own; a guest not yet written holds the
-    /// `guest` role's.
+    /// A token for a client of the tenant carrying its role and the role's grants, then its own. A client not yet
+    /// stored has the role `mint` gives it, and none without `mint`.
     pub async fn issue_client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<IssuedToken, TokenError> {
-        let client: Option<(Option<String>, Option<String>)> = Db::query_as("SELECT role, grants FROM clients WHERE tenant_id = $1 AND id = $2")
+        let (role, own) = self.client(tenant_id, client_id).await?;
+        let grants = self.tenants.grants(tenant_id, role.as_deref(), &own).await?;
+        let now = get_current_timestamp();
+        let (tenant, scope, roles) = (tenant_id.to_string(), grants.join(" "), role.into_iter().collect());
+        let token = AccessToken { sub: client_id, iss: ISSUER.into(), aud: vec![tenant], exp: now + self.ttl.as_secs(), iat: now, client_id: ISSUER.into(), scope, roles };
+        Ok(self.signed(token)?)
+    }
+
+    /// The client's role and own grants: from its row, or, not yet stored, the role `mint` gives it.
+    async fn client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<(Option<String>, Vec<String>), TokenError> {
+        let stored: Option<(Option<String>, Option<String>)> = Db::query_as("SELECT role, grants FROM clients WHERE tenant_id = $1 AND id = $2")
             .bind(tenant_id)
             .bind(client_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(TenantError::from)?;
-        let (role, own) = client.unwrap_or((Some(GUEST.into()), None));
-        let own = own.as_deref().map(parsed).transpose().map_err(TenantError::from)?.unwrap_or_default();
-        let grants = self.tenants.grants(tenant_id, role.as_deref(), &own).await?;
-        let now = get_current_timestamp();
-        let tenant = tenant_id.to_string();
-        let scope = grants.join(" ");
-        Ok(self.signed(AccessToken { sub: client_id, iss: ISSUER.into(), aud: vec![tenant], exp: now + self.ttl.as_secs(), iat: now, client_id: ISSUER.into(), scope })?)
+        match stored {
+            Some((role, own)) => Ok((role, own.as_deref().map(parsed).transpose().map_err(TenantError::from)?.unwrap_or_default())),
+            None => Ok((self.minted(tenant_id).await?, vec![])),
+        }
+    }
+
+    async fn minted(&self, tenant_id: Uuid) -> Result<Option<String>, TokenError> {
+        match self.mint {
+            Some(mint) => mint(self.pool.clone(), tenant_id).await.map_err(TokenError::Mint),
+            None => Ok(None),
+        }
     }
 
     fn signed(&self, token: AccessToken) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
@@ -122,7 +142,7 @@ impl JwtSession {
 
     /// The grants `member` holds: its role's in the tenant, then its own.
     pub(crate) async fn grants(&self, member: &Member) -> Result<Vec<String>, TenantError> {
-        self.tenants.grants(member.tenant_id, Some(&member.role), &member.grants).await
+        self.tenants.grants(member.tenant_id, member.role.as_deref(), &member.grants).await
     }
 
     /// The jar with the client's token cookie added.

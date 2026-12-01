@@ -1,7 +1,7 @@
 # TPD — Billing
 
 **Status:** B1 (money and entities) and B2 (`Subscriptions` lifecycle) shipped. Ports megh-go's plans, prices, add-ons and subscriptions; megh-go has no price calculation, invoicing or payment-provider calls, so neither does this.
-**Modules:** `src/billing/mod.rs`, `src/billing/subscriptions.rs`, `src/money.rs`, `migrations/0005_billing.sql` (the tables).
+**Modules:** `src/billing/mod.rs`, `src/billing/subscriptions.rs`, `src/money.rs`, `migrations/{postgres,sqlite}/0001_initial.sql` (the tables).
 **Related:** `TPD-tenants.md` (a subscription belongs to a tenant).
 
 ## 1. Delivery
@@ -157,7 +157,7 @@ pub deliver_to: Option<Address>,
 - The other party is a client (a supplier is a client with a role) or a tenant. A PO is a payable invoice that is still a draft; it has no entity of its own.
 - `Payment` is unchanged; it is the receipt, one per invoice in practice. When it becomes `succeeded`, a receivable invoice's product lines leave the invoice tenant's stock (409 if too little) and a payable invoice's enter it. A full refund, `failed`, `void` or a deleted payment undoes that change. The products move once per invoice: while it has a succeeded payment not refunded in full. In the transaction that already locks the invoice and refreshes its balance.
 
-**Migration `0006`:** tables `products`, `stocks`, `prices`; `clients.role` (nullable, existing clients have none); `services.unit`, `price`, `currency` (defaults `session`, 0, `USD`); `appointments.products` (default `[]`); on `billing_invoices`, `customer_id` renamed `party_id` (without its tenant foreign key; `0005` now names it `party_id`, and its index moves to `0006` as `billing_invoices_party`), new `party_kind`, `kind`, `reference`, `delivery_date`, `deliver_to`, existing rows `party_kind = 'tenant'` and `kind = 'receivable'`.
+**Schema** (`migrations/{postgres,sqlite}/0001_initial.sql`): tables `products`, `stocks`, `prices`; `clients.role` (nullable); `services.unit`, `price`, `currency` (defaults `session`, 0, `USD`); `appointments.products` (default `[]`); on `billing_invoices`, `party_id` (no tenant foreign key, index `billing_invoices_party`), `party_kind` (default `tenant`), `kind` (default `receivable`), `reference`, `delivery_date`, `deliver_to`.
 
 ## Decided (from the clarifications)
 

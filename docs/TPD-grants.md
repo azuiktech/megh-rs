@@ -72,19 +72,19 @@ POST   /tenants/{tenant_id}/clients/{client_id}:permit {"role": "patient", "gran
 member 123: role staff, grants ["invoices:read:123"]  → scope "tenants:read invoices:* invoices:read:123"
 ```
 
-- `migrations/{postgres,sqlite}/0013_roles.sql`: `tenant_roles (tenant_id, name, grants)`, key `(tenant_id, name)`, `grants` a JSON array in `text`; Postgres adds `clients.grants` (SQLite has it in `clients`, `0004`). `clients.role` (S6a, nullable) is reused; `tenant_members` already had `role` and `grants`.
+- `migrations/{postgres,sqlite}/0001_initial.sql`: `tenant_roles (tenant_id, name, grants)`, key `(tenant_id, name)`, `grants` a JSON array in `text`; `clients.grants`. `clients.role` (S6a, nullable) is reused; `tenant_members` already had `role` and `grants`.
 - `src/auth/grant.rs`: `Grant::covered(held, given)`: every grant in `given` is implied by one of `held`.
 - `src/tenant/roles.rs`: `Role { tenant_id, name, grants }`, `Permit { role, grants }`; `Tenants::roles(tenant_id)` (by name), `put_role(role)` (makes it or replaces its grants), `delete_role(tenant_id, name)`, `grants(tenant_id, role: Option<&str>, own)`: the role's grants in that tenant, then `own`; no role, or a role the tenant has not defined, matches nothing. `Member`'s `grants` column is read with the same parser.
 - `src/tenant/routes.rs`: `megh::tenant::router()`, the five routes above, each documented with its grants (`roles:update:staff`, `members:permit:{id}`, `clients:permit:{id}`, ...). `PUT` checks the role's grants, `:permit` the role's grants plus the own grants, against the caller's (`Vec<Grant>` from `jwt_session`): 403 when any is not covered. `:permit` on a member or live client the tenant does not have is 404. `:permit` is an AIP-136 custom method (`megh::booking::rewrite_aip_136`).
 - `src/auth/token.rs`:
   - `JwtSession::issue(member, grants, requested)`: the token carries `grants`, or `requested` when given.
   - Renewal from a session: the member's role grants, then its own.
-  - `issue_client(tenant_id, client_id)` is async (`TokenError`: `Tenant` or `Signing`): the client's role grants and its own; a guest not yet written holds the `guest` role's. `CLIENT_GRANTS` and the added `tenants:read:{tenant_id}` are removed.
+  - `issue_client(tenant_id, client_id)` is async (`TokenError`: `Tenant` or `Signing`): the client's role grants and its own; a client not yet stored has the role the business's `mint` gives it (#341). `CLIENT_GRANTS` and the added `tenants:read:{tenant_id}` are removed.
 - `src/auth/client_credentials.rs`: a machine's token holds its role's grants and its own; a requested `scope` must be covered by them.
-- `src/messaging/identity.rs`: a guest is written with role `guest`. `MessagingError::Token` holds a `TokenError`.
-- Role names megh sets: the creator `owner` (own grants `["*"]`), a guest `guest`, a machine `machine`. What each may do is what the tenant gives the role.
+- `src/messaging/identity.rs`: a guest is written with its token's role (#341). `MessagingError::Token` holds a `TokenError`.
+- megh sets no role name (#341).
 - Examples (`examples/common/identity.rs`): the salon puts its `guest` and `client` roles through `PUT /roles` and makes Ada a `client`; `tenant::router()` is mounted.
-- Tests: `tests/tenant_roles_test.rs` (12 on SQLite and Postgres, 1 unit): `covered`; put, list, delete; role then own grants; the 403s and 404; member and client `:permit`; a client token with role and own grants, none without a role, a guest's from the `guest` role; a renewed member token; a machine token, narrowed. `messaging_identity_test.rs`: tenants define `guest` and `client`; a known client's token is its role's grants; a written guest has role `guest`.
+- Tests: `tests/tenant_roles_test.rs` (12 on SQLite and Postgres, 1 unit): `covered`; put, list, delete; role then own grants; the 403s and 404; member and client `:permit`; a client token with role and own grants, none without a role; a renewed member token; a machine token (its role given by `permit_member`), narrowed. `messaging_identity_test.rs`: tenants define `walk-in` and `client`; a known client's token is its role's grants; a written guest has the role its `mint` gave, `walk-in`.
 - Run live (scratch server, real Postgres and HTTP, bearer tokens): `PUT` a role the caller covers 200, one it does not 403; `:permit` by a narrow member 403, by the owner 200 with the row changed; a client with no role has an empty scope and is 403, after `:permit` its token carries the role's and its own grants and is 200; `DELETE` 200; unknown member 404. The three identity examples book end to end with the roles put through the API. Not run in a real browser.
 
 ## Decided, not built
@@ -96,3 +96,64 @@ Nothing.
 - Whether `clients.role` (nullable) becomes mandatory.
 - The `Member` extension path of `authorizer` checks `Member::has_grant`, the member's own grants only, not its role's. Applications that insert a `Member` instead of using `jwt_session` do not see role grants.
 - A token keeps the grants it was issued with until it expires; a changed role or changed grants apply at the next renewal.
+
+---
+
+# No hardcoded role names (issue #341)
+
+## Scope
+megh names no role (PRD 5). The business gives roles through its hooks: when a tenant is created (its roles and their grants), when a member is added (the creator included) and when a client is minted (its role, carried in its token before the client is stored). Removed: `guest` (`token.rs`, `identity.rs`), `owner` (`Tenants::create`), `machine` (`register_machine`, `UserRepo::machine`'s lookup), the `member` default of `tenant_members.role`.
+
+## Built
+
+How it is called: the business's hooks, given to megh once.
+
+```rust
+fn lifecycle(db: Db, change: Change) -> Pin<Box<dyn Future<Output = Result<(), LifecycleError>> + Send>> {
+    Box::pin(async move {
+        let tenants = Tenants::new(db);
+        match change {
+            Change::TenantCreated(tenant) => {
+                tenants.put_role(Role { tenant_id: tenant.id, name: "visitor".into(), grants: chat() }).await?;
+                tenants.put_role(Role { tenant_id: tenant.id, name: "admin".into(), grants: vec!["*".into()] }).await?;
+            }
+            Change::MemberAdded(member) => {
+                tenants.permit_member(member.tenant_id, member.id, &Permit { role: "admin".into(), grants: vec![] }).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+fn mint(_: Db, _tenant_id: Uuid) -> Pin<Box<dyn Future<Output = Result<Option<String>, LifecycleError>> + Send>> {
+    Box::pin(async { Ok(Some("visitor".into())) })
+}
+
+let auth = MeghAuthState { lifecycle: Some(lifecycle), ..MeghAuthState::new(pool.clone()) };
+let jwt = JwtSession::new(secret, ttl, pool.clone()).with_mint(mint);
+```
+
+With no `mint`, a minted client has no role and holds nothing; with no lifecycle, a new tenant has no roles and its creator only its own `*`. `Permit` replaces the member's own grants: the hook above leaves the creator only the `admin` role's `*`.
+
+Flow of a minted client: `POST /tenants/{t}/guests` mints a client id; `issue_client` asks `mint` for its role and sets the token cookie (`sub` the client, `roles` `[role]`, `scope` that role's grants); nothing is stored. Its first answer is authorized by that token; `answered` stores the client with the token's role. A stored client's token reads role and grants from its row. A reload before the first answer asks `mint` again.
+
+- `src/tenant/lifecycle.rs`: `Mint = fn(Db, Uuid) -> Future<Result<Option<String>, LifecycleError>>`, exported as `megh::Mint`.
+- `src/auth/access_token.rs`: `roles: Vec<String>` (RFC 9068 §2.2.3.1), left out when empty; a token without it decodes. `AccessToken::new(member)` puts the member's role.
+- `src/auth/token.rs`: `JwtSession::with_mint(mint)`; `issue_client`: a stored client's role and own grants from its row, else `mint`'s role (none without `mint`), put in `roles`; `TokenError::Mint` when `mint` fails. The `guest` constant is removed.
+- `src/tenant/member.rs`: `Member.role: Option<String>`.
+- `src/tenant/tenants.rs`: `Tenants::create`: the creator has no role and own grants `["*"]`; `TenantCreated`, then `MemberAdded(creator)` run.
+- `src/tenant/roles.rs`: `Tenants::permit_member` and `permit_client` are public, for hooks.
+- `src/auth/user.rs`: `register_machine` gives no role; `UserRepo::machine` finds a machine by its user's provider and name.
+- `src/messaging/identity.rs`, `message.rs`: `answered` stores a new client with its token's role.
+- `migrations/{postgres,sqlite}/0001_initial.sql`: `tenant_members.role` has no default.
+- Examples: the salon's `mint` gives `guest`.
+- Tests: `tests/role_hooks_test.rs` (7 on SQLite and Postgres, 1 unit): the creator has no role and `*`; the hooks make roles and give the creator one; a member stored without a role has none; a machine has none and is found again; a minted client holds nothing without `mint`, `mint`'s role and its grants with it; a stored client's role from its row; a token without `roles` decodes. Updated for the spec: `lifecycle_test` (`MemberAdded` after `TenantCreated`), `tenant_test`, `machine_member_test`, `client_credentials_test`, `oauth_callback_test` (no role), `messaging_identity_test` (a `mint`), `tenant_roles_test` (the guest case moved here).
+- Run live (scratch server, real Postgres and HTTP): a tenant created with the hooks has the business's roles and its creator `admin`; with no `mint` the guest route's token has no role and no scope and its first answer is 403; with `mint` it has `roles ["visitor"]` and that role's grants, its first answer is 200 and the client is stored with role `visitor`. The three identity examples book end to end. Not run in a real browser.
+
+## Decided, not built
+
+Nothing.
+
+## Open
+- `MemberAdded` for the creator runs after the tenant's commit, like every lifecycle change: a failing hook leaves the tenant and its creator stored, with no role.

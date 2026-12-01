@@ -77,7 +77,7 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-async fn member_row(pool: &Db, id: Uuid) -> (String, Option<String>) {
+async fn member_row(pool: &Db, id: Uuid) -> (Option<String>, Option<String>) {
     Db::query_as("SELECT role, grants FROM tenant_members WHERE id = $1").bind(id).fetch_one(pool).await.unwrap()
 }
 
@@ -175,7 +175,7 @@ async fn the_owner_permits_a_member_a_role_and_grants_of_its_own(pool: Db) {
 
     assert_eq!(permitted.0, StatusCode::OK);
     let (role, grants) = member_row(&pool, ann).await;
-    assert_eq!(role, "staff");
+    assert_eq!(role.as_deref(), Some("staff"));
     assert_eq!(serde_json::from_str::<Vec<String>>(&grants.unwrap()).unwrap(), ["clients:read:123"]);
 }
 
@@ -208,7 +208,7 @@ async fn permitting_needs_the_permit_grant_and_a_member_of_the_tenant(pool: Db) 
 
     assert_eq!(ungranted.0, StatusCode::FORBIDDEN);
     assert_eq!(elsewhere.0, StatusCode::NOT_FOUND);
-    assert_eq!(member_row(&pool, ann).await.0, "member");
+    assert_eq!(member_row(&pool, ann).await.0, None);
 }
 
 dual!(a_client_is_permitted_a_role_and_grants_of_its_own);
@@ -239,19 +239,6 @@ async fn a_clients_token_carries_its_roles_grants_and_its_own_and_nothing_else(p
 
     assert_eq!(scope(&jwt.issue_client(salon, ada).await.unwrap().scope), ["tenants:read", "messages:create", "appointments:read:9"]);
     assert_eq!(scope(&jwt.issue_client(salon, bob).await.unwrap().scope), Vec::<String>::new());
-}
-
-dual!(a_guest_not_yet_written_holds_the_guest_roles_grants);
-async fn a_guest_not_yet_written_holds_the_guest_roles_grants(pool: Db) {
-    let salon = tenant(&pool).await;
-    let jwt = JwtSession::new(SECRET, Duration::from_secs(60), pool.clone());
-
-    let before = jwt.issue_client(salon, Uuid::now_v7()).await.unwrap();
-    Tenants::new(pool.clone()).put_role(role(salon, "guest", &["messages:create"])).await.unwrap();
-    let after = jwt.issue_client(salon, Uuid::now_v7()).await.unwrap();
-
-    assert_eq!(scope(&before.scope), Vec::<String>::new(), "megh gives a guest nothing");
-    assert_eq!(scope(&after.scope), ["messages:create"]);
 }
 
 async fn session_member(pool: &Db, tenant: Uuid, role: &str, grants: &str) -> Uuid {
@@ -305,6 +292,8 @@ async fn a_machines_token_carries_its_roles_grants_then_its_own(pool: Db) {
     let salon = tenant(&pool).await;
     Tenants::new(pool.clone()).put_role(role(salon, "machine", &["appointments:*"])).await.unwrap();
     let registered = megh::UserRepo::new(&pool).register_machine(salon, "agent", strings(&["invoices:read"])).await.unwrap();
+    let machine: Uuid = Db::query_scalar("SELECT m.id FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE u.account_id = $1").bind(&registered.client_id).fetch_one(&pool).await.unwrap();
+    Tenants::new(pool.clone()).permit_member(salon, machine, &megh::tenant::Permit { role: "machine".into(), grants: strings(&["invoices:read"]) }).await.unwrap();
     let jwt = JwtSession::new(SECRET, Duration::from_secs(60), pool.clone());
     let app = megh::auth::client_credentials::token_router(megh::auth::http::MeghAuthState::new(pool.clone()), jwt);
     let exchange = |form: &'static str| {

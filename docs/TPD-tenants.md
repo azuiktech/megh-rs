@@ -2,7 +2,7 @@
 
 **Renamed (T1, #209):** the org is now the **tenant**, the partition every row belongs to (`Tenant`, `Tenants`, `TenantError`, `tenant_id`, tables `tenants`, `tenant_members`, `tenant_invites`, `tenant_configs`, routes `/tenants/{tenant_id}/...`). A physical org that owns one or more tenants and hierarchies is designed later, separately. Sections 3, 4 and 6.6 keep megh-go's names and describe the schema before the rename.
 **Status:** O1 (schema, `Member`, `Tenants::memberships`) is shipped; before it only the data types, the two tables and the grant check existed. Everything else in megh-go's organization domain is pending (§4) and will be ported (all of it, including login onboarding). The design in §6 is proposed and awaiting approval. megh-go is the reference (`/Users/abir/Documents/GitHub/megh-go`: `organizations.go`, `members.go`, `org.go`, `sessions.go`); the schema comparison below was made by running its real GORM `AutoMigrate` on Postgres.
-**Modules:** `src/tenant`, `src/auth/authorizer.rs`, `migrations/0003_tenant.sql`.
+**Modules:** `src/tenant`, `src/auth/authorizer.rs`, `migrations/{postgres,sqlite}/0001_initial.sql`.
 **Related:** `TPD-authentication-authorization.md` (grants, authorizer, login). Billing (plans, subscriptions) is a separate feature area: `TPD-billing.md`.
 
 ## 1. Delivery
@@ -31,7 +31,7 @@ pub struct Tenants { .. }     // holds the injected pool
 impl Tenants { pub fn new(pool: PgPool) -> Self; pub async fn memberships(&self, user_id: Uuid) -> Result<Vec<Member>, TenantError> }
 ```
 
-`Tenant` and `Member` keep megh-go's columns: `name`/`description` can be NULL, and so can `updated_at` (4 of 85 rows in a real megh-go database); a NULL, `[]` or `null` `grants` value means no grants. `Tenants::create(name, owner)` makes a tenant with its owner as first member (role `owner`, grants `["*"]`) in one transaction; an OAuth login by a user with no membership creates one named after the user's email, and `/auth/me` returns the user's memberships (#225). Roles and the grants of members and clients: TPD-grants, tenant roles (#339), with `megh::tenant::router()`. Everything else about tenants (invitations, the rest of onboarding) is pending. `Member` is also what the `authorizer` middleware reads from request extensions, which the application must supply. Tests: `has_grant` unit test, `authorizer_test.rs`, `course_authorizer_test.rs`, `tenant_test.rs`.
+`Tenant` and `Member` keep megh-go's columns: `name`/`description` can be NULL, and so can `updated_at` (4 of 85 rows in a real megh-go database); a NULL, `[]` or `null` `grants` value means no grants. `Tenants::create(name, owner)` makes a tenant with its owner as first member (no role, grants `["*"]`) in one transaction, then runs the lifecycle on `TenantCreated` and `MemberAdded` (#341); an OAuth login by a user with no membership creates one named after the user's email, and `/auth/me` returns the user's memberships (#225). Roles and the grants of members and clients: TPD-grants, tenant roles (#339), with `megh::tenant::router()`. Everything else about tenants (invitations, the rest of onboarding) is pending. `Member` is also what the `authorizer` middleware reads from request extensions, which the application must supply. Tests: `has_grant` unit test, `authorizer_test.rs`, `course_authorizer_test.rs`, `tenant_test.rs`.
 
 ## 3. Schema parity with megh-go
 

@@ -17,7 +17,7 @@ fn create_test_member() -> Member {
         id: Uuid::now_v7(),
         tenant_id: Uuid::now_v7(),
         user_id: Uuid::now_v7(),
-        role: "member".to_string(),
+        role: None,
         joined_at: Utc::now(),
         invited_by: None,
         grants: vec![

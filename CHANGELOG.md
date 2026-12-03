@@ -10,7 +10,7 @@ Format:
 ```
 
 ## 2026-12-03
-- An appointment's payment is `AppointmentPayment` in the OpenAPI document, so booking and billing merged describe `payments_create` with billing's `Payment`; the Rust type and the wire format are unchanged (PR #NNN, issue #343)
+- An appointment's payment is `AppointmentPayment` in the OpenAPI document, so booking and billing merged describe `payments_create` with billing's `Payment`; the Rust type and the wire format are unchanged (PR #344, issue #343)
 
 ## 2026-12-01
 - No hardcoded role names: a member, machine or minted client has the role the business gives it, none by default; the tenant's creator has no role and own grants `*`, and `TenantCreated` then `MemberAdded(creator)` run so hooks make roles and give one; `Mint` and `JwtSession::with_mint` give a new client its role; access tokens carry `roles`; `Member.role` is `Option<String>`; `Tenants::permit_member` and `permit_client` are public; `UserRepo::machine`. Migrations compressed to one script per driver, `0001_initial.sql`, for fresh databases only: upgrading an older database is no longer supported. Breaking: the `guest` constant is removed (PR #342, issue #341)

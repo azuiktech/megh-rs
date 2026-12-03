@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-12-03
+- An appointment's payment is `AppointmentPayment` in the OpenAPI document, so booking and billing merged describe `payments_create` with billing's `Payment`; the Rust type and the wire format are unchanged (PR #344, issue #343)
+
 ## 2026-12-01
 - No hardcoded role names: a member, machine or minted client has the role the business gives it, none by default; the tenant's creator has no role and own grants `*`, and `TenantCreated` then `MemberAdded(creator)` run so hooks make roles and give one; `Mint` and `JwtSession::with_mint` give a new client its role; access tokens carry `roles`; `Member.role` is `Option<String>`; `Tenants::permit_member` and `permit_client` are public; `UserRepo::machine`. Migrations compressed to one script per driver, `0001_initial.sql`, for fresh databases only: upgrading an older database is no longer supported. Breaking: the `guest` constant is removed (PR #342, issue #341)
 - Grants are the tenant's, none hardcoded: tenant roles (`tenant_roles`, `Tenants::roles`, `put_role`, `delete_role`, `grants`) and `megh::tenant::router()` with `PUT/GET/DELETE /tenants/{t}/roles[/{name}]` and `POST /tenants/{t}/members/{id}:permit` and `/clients/{id}:permit` (`Permit { role, grants }`); a call giving a grant the caller does not hold is 403 (`Grant::covered`). A member's, client's or machine's token carries its role's grants, then its own; `CLIENT_GRANTS` and the added `tenants:read:{t}` are removed, so a client with no role holds nothing and a tenant whose clients chat gives their roles those grants. `clients.grants` added; a written guest has role `guest`. Breaking: `JwtSession::issue(member, grants, requested)`, `issue_client` is async and returns `TokenError` (PR #340, issue #339)

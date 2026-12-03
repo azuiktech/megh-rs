@@ -26,6 +26,7 @@ use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, Li
 
 /// Who pays and how: card, cash, a pass, a voucher, insurance; the details go in `attributes`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, ToSchema)]
+#[schema(as = AppointmentPayment)]
 pub struct Payment {
     /// A client; not always the appointment's client (a parent paying for a child).
     pub payer_id: Uuid,

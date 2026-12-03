@@ -34,3 +34,12 @@ fn every_operation_has_its_own_id_named_by_its_tag() {
     assert_eq!(ids.len(), operations.len());
     assert!(ids.contains("invoices_create") && ids.contains("invoiceLines_list") && ids.contains("payments_create") && ids.contains("invoices_act"));
 }
+
+#[test]
+fn an_invoice_payment_and_an_appointment_payment_are_described_apart() {
+    let schemas = &spec()["components"]["schemas"];
+    let required = |name: &str| -> Vec<String> { serde_json::from_value(schemas[name]["required"].clone()).unwrap_or_default() };
+
+    assert!(!required("Payment").contains(&"payer_id".to_string()), "{}", schemas["Payment"]);
+    assert_eq!(required("AppointmentPayment"), ["payer_id", "method"]);
+}

@@ -16,6 +16,9 @@
 // - Each message has a Reply button: the message is quoted above the composer (`.replying`, cancelled with ×) and the
 //   next typed text is sent with `reply_to`. A reply is drawn with a quote of the original (`blockquote.reply`): its
 //   text, or "a message"; each message is `li[data-message]`.
+// - A guest token (#345): when the guest route answers one, it is kept in the website's own storage and sent back as
+//   `Authorization: Bearer` to the guest route on the next visit, so a returning visitor is the same guest; the
+//   newest one answered is the one kept. The chat then follows and sends with that token, never with cookies.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatElement } from '../src/chat';
@@ -47,24 +50,31 @@ class FakeSource {
   }
 }
 
-let requests: { path: string; body: unknown }[];
+let requests: { path: string; body: unknown; init?: RequestInit }[];
 let clients: string[];
+let tokens: (string | undefined)[];
 
 beforeEach(() => {
   requests = [];
   clients = ['c1', 'c2'];
+  tokens = [];
   FakeSource.all = [];
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const path = url.replace(base, '');
-    requests.push({ path, body: init?.body ? JSON.parse(init.body as string) : undefined });
-    if (path === '/tenants/t1/guests') return new Response(JSON.stringify({ client_id: clients.shift() }), { status: 200 });
+    requests.push({ path, body: init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : undefined, init });
+    if (url.startsWith(events)) return new Response(new ReadableStream({ start: () => {} }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    if (path === '/tenants/t1/guests') {
+      const token = tokens.shift();
+      return new Response(JSON.stringify(token ? { client_id: clients.shift(), token, expires_in: 300 } : { client_id: clients.shift() }), { status: 200 });
+    }
     return new Response(JSON.stringify({}), { status: 200 });
   }));
 });
 
 afterEach(() => {
   document.body.innerHTML = '';
+  localStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -257,5 +267,39 @@ describe('megh-chat', () => {
     ])));
     FakeSource.last.emit(topic('c1'), message('x2', 'client', text('s2', 'Monday'), [], 'x1'));
     await vi.waitFor(() => expect(drawn(chat)[1]?.querySelector('blockquote.reply')?.textContent?.trim()).toBe('Which day suits you?'));
+  });
+
+  describe('with a guest token', () => {
+    const bearer = (request: { init?: RequestInit }) => new Headers(request.init?.headers).get('authorization');
+    const guests = () => requests.filter(request => request.path === '/tenants/t1/guests');
+
+    async function visit(): Promise<ChatElement> {
+      const chat = document.createElement('megh-chat') as ChatElement;
+      Object.entries({ base, events, tenant: 't1', member: 'm1' }).forEach(([name, value]) => chat.setAttribute(name, value));
+      const streams = () => requests.filter(request => request.path.startsWith(events)).length;
+      const before = streams();
+      document.body.append(chat);
+      await vi.waitFor(() => expect(streams()).toBe(before + 1));
+      return chat;
+    }
+
+    it('is the same guest when the visitor comes back, with the newest token', async () => {
+      tokens = ['tok1', 'tok2', 'tok3'];
+      (await visit()).remove();
+      (await visit()).remove();
+      await visit();
+      expect(guests().map(bearer)).toEqual([null, 'Bearer tok1', 'Bearer tok2']);
+    });
+
+    it('follows and sends with the token, not cookies', async () => {
+      tokens = ['tok1'];
+      const chat = await visit();
+      await chat.send_event('typing_on');
+      const stream = requests.find(request => request.path.startsWith(events))!;
+      expect(stream.path).toBe(`${events}/stream?topic=${encodeURIComponent(topic('c1'))}&history_limit=50`);
+      expect(bearer(stream)).toBe('Bearer tok1');
+      expect(bearer(requests.find(request => request.path === '/tenants/t1/members/m1/events')!)).toBe('Bearer tok1');
+      expect(requests.filter(request => request.path !== '/tenants/t1/guests').map(request => request.init?.credentials)).not.toContain('include');
+    });
   });
 });

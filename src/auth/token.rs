@@ -93,6 +93,13 @@ impl JwtSession {
         decode::<AccessToken>(jwt, &self.decoding, &self.validation).map(|token| token.claims)
     }
 
+    /// The claims of `jwt` if it was signed here and has not expired, or expired less than `within` ago.
+    pub(crate) fn decode_within(&self, jwt: &str, within: Duration) -> Option<AccessToken> {
+        let validation = Validation { validate_exp: false, ..self.validation.clone() };
+        let token = decode::<AccessToken>(jwt, &self.decoding, &validation).ok()?.claims;
+        (token.exp + within.as_secs() > get_current_timestamp()).then_some(token)
+    }
+
     /// A token for `member` carrying `grants`; a non-empty `requested` narrows them to those given.
     pub fn issue(&self, member: &Member, grants: &[String], requested: &[Grant]) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
         let mut token = AccessToken::new(member, self.ttl);
@@ -143,12 +150,6 @@ impl JwtSession {
     /// The grants `member` holds: its role's in the tenant, then its own.
     pub(crate) async fn grants(&self, member: &Member) -> Result<Vec<String>, TenantError> {
         self.tenants.grants(member.tenant_id, member.role.as_deref(), &member.grants).await
-    }
-
-    /// The jar with the client's token cookie added.
-    pub(crate) async fn client_cookie(&self, jar: CookieJar, tenant_id: Uuid, client_id: Uuid) -> Result<CookieJar, TokenError> {
-        let issued = self.issue_client(tenant_id, client_id).await?;
-        Ok(jar.add(cookie(issued.jwt, self.ttl)))
     }
 
     /// A new token from the session: the user's first membership, or else the session's client (or the client it

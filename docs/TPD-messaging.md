@@ -65,7 +65,7 @@ Decided by the user:
 - Client identity (issue #258):
   - `JwtSession::issue_client(tenant_id, client_id)` (`src/auth/token.rs`, async): a token with `sub` the client, `aud` the tenant and the client's grants: its role's in the tenant and its own; a client not yet stored has the role the business's `mint` gives it, carried in `roles` (TPD-grants, #341). A tenant whose clients chat gives their roles `tenants:read members:read messages:create events:create attachments:create attachments:read`. `jwt_session`'s renewal: a session with a user renews as before; one with no user but a client (`"client"`: the tenant and the client) renews as that client, followed to the client it moved to.
   - `src/messaging/identity.rs`:
-    - `guests(jwt) -> OpenApiRouter<AppContext>`: `POST /tenants/{tenant_id}/guests`, no token needed, mounted inside the session layer. The session's client for this tenant, followed to the client it moved to, or else a new guest (`Guest` as first, last and display name, written with its token's role); kept in the session; sets the `jwt_token` cookie of `issue_client` and answers `{client_id}`. A session's client in another tenant is not used there.
+    - `guests(jwt) -> OpenApiRouter<AppContext>`: `POST /tenants/{tenant_id}/guests`, no token needed, mounted inside the session layer. The client of the bearer token the website kept (#345), else the session's client for this tenant, followed to the client it moved to, or else a new guest (`Guest` as first, last and display name, written with its token's role); kept in the session; answers `{client_id, token, expires_in}` with the token of `issue_client` and sets no cookie. A token or session client of another tenant is not used there.
     - `Messaging::identify(guest, client)`, one transaction: the guest soft-deleted with `moved_to = client` (`NotFound` unless it is a live client of the tenant), then `WITH moved AS (UPDATE messages SET client_id = $client … RETURNING member_id) SELECT DISTINCT member_id FROM moved`, then the same update on `attachments`; after the commit, `Signal::Moved(client)` from each of those members to the guest, so an open widget calls the guest route again and follows the client's topic.
     - `follows(token, topic) -> bool`, the broker's authorizer: a token follows a messaging topic of its tenant (`aud`) whose client or member is its `sub`; no token follows nothing. `on` and `on_event` subscribe with the listener's own identity (`sub` the party, `aud` the tenant), so they work behind it.
   - `Signal::Moved(Uuid)`, published, not stored; `MessagingError` gains `Session` and `Token` (500). `ui/sdk`: `Signal` has `{ moved }`.
@@ -84,7 +84,7 @@ As its developer writes it, XYZ Salon: each item of the chat (text, quick replie
 Built, by file:
 - `src/messaging/surface.rs`: `Reply` and `quick_replies` (at most 13; a button with an icon has a `Row` of `Icon` and label); every button's context binds the surface's inputs and its filled data, a value the button names itself kept; `Schema::only`; `Scale::{Words, Icons, Slider}` (`Stars` removed), feedback sent as `rating`; `Surface::a2ui` keeps every message with its own surface id, renames `root` to `content` and puts the frame (its components in `createSurface.components`, the mark in `dataModel`) on a list that creates its surface.
 - `src/messaging/message.rs`: `Signal` gains `Opened`, `ThinkingOn`, `ThinkingOff`, `Reacted`, `Custom(Value)` (no longer `Copy`); `Reaction`, `Message.reactions`, `Message::action`, `Message::text`, `Action`; a reaction replaces the reactor's earlier one on that message; `with_greeting`: `on` answers `Opened` from a client with no stored messages by publishing the greeting, and stores it 1 ms before the client's first message when that is the pair's only one; `Party::id` is public; the browser's `send` route writes the guest (`answered`).
-- `src/messaging/identity.rs`: the guest route takes the client from the token cookie (any tenant-matching, valid token), else the session, else a new uuid v7 written nowhere; `answered` inserts the guest row (`ON CONFLICT DO NOTHING`) and keeps it in the session when there is one.
+- `src/messaging/identity.rs`: the guest route takes the client from the bearer token (#345: tenant-matching, signed here, expired less than a year ago), else the session, else a new uuid v7 written nowhere; `answered` inserts the guest row (`ON CONFLICT DO NOTHING`) and keeps it in the session when there is one.
 - `src/auth/token.rs`: `JwtSession::decode` is `pub(crate)`. `messages.reactions` and `reply_to` in `migrations/{postgres,sqlite}/0001_initial.sql`.
 - `ui/sdk/src/messaging.ts`: `Chat.on` hears both sides; `Chat` sends `opened` once its stream first opens (not before, so the member's unstored greeting cannot arrive before the browser hears; not again on a reconnect); `Signal` and `Reaction` types. `ui/a2ui/src/chat.ts`: `ChatElement` (`<megh-chat>`), exported from `@megh/a2ui`, which gains `@a2ui/lit` 0.16, `@a2ui/web_core` 0.16.1, `uuid` and `@megh/auth`.
 - Tests: `tests/messaging_surface_test.rs` (49), `tests/messaging_broker_test.rs` (22) and `tests/messaging_identity_test.rs` (13), the last two each on SQLite and Postgres; `ui/sdk/test/messaging.test.ts` (7), `ui/a2ui/test/chat.test.ts` (15).
@@ -277,8 +277,8 @@ export class ChatElement extends LitElement {
 ```
 
 **Identity.**
-1. First visit: the guest route puts a new guest id (uuid v7) in the signed token cookie. No `clients` row, no session row, no message. With no history the widget shows the greeting, not stored.
-2. Reload: the same cookie, the same guest id: its history, or the greeting again if it has none; nothing duplicated.
+1. First visit: the guest route answers a new guest id (uuid v7) and a signed token for it, which `<megh-chat>` keeps in the website's `localStorage` (#345). No `clients` row, no session row, no message, no cookie. With no history the widget shows the greeting, not stored.
+2. Reload: the same token sent back as a bearer token, the same guest id: its history, or the greeting again if it has none; nothing duplicated.
 3. First answer: the guest's `clients` row, then the greeting, then the answer are written.
 4. Intake: a known client: `identify` moves the chat there and the widget follows `moved`; none: the guest's row is filled in and is the client.
 
@@ -311,6 +311,21 @@ chat.send(body, replyTo)   // ui/sdk Chat: send(body: unknown, reply_to?: string
 - Tests: `tests/messaging_broker_test.rs`: `reply` names the message, goes from its recipient to its sender and is in history; the browser's route keeps `reply_to` and refuses one of another pair. `ui/sdk/test/messaging.test.ts`: `send(body, reply_to)` posts it. `ui/a2ui/test/chat.test.ts`: Reply quotes the message above the composer and the typed text is sent with `reply_to`; a reply can be cancelled; a reply is drawn with a quote of the original, without the frame's avatar, time and labels.
 - Run live on Postgres in a browser: the agent's `reply` to a typed question was drawn with its quote; the visitor's Reply to that answer was sent with `reply_to` and heard by the agent; after a reload both replies kept their quotes from history.
 
+### A website's guest holds a bearer token (#345)
+
+A website is cross-site to the API, so a `SameSite=Lax` cookie is not sent from it, and a guest cookie replaced a signed-in member's `jwt_token` in the same browser. A website's guest therefore holds a bearer token, never a cookie, as Intercom, Zendesk and Chatwoot keep their visitor's identity on the website's own origin.
+
+```ts
+const chat = new Chat({ base, events, tenant, client: guest.client_id, member, token: guest.token })
+```
+
+- `src/messaging/identity.rs`: the guest route reads `Authorization: Bearer` (no longer the cookie), answers `{client_id, token, expires_in}` and sets no cookie. A token expired less than a year ago (`KEPT`) is still that guest, and the answer is a fresh token for it.
+- `src/auth/token.rs`: `JwtSession::decode_within(jwt, within)`, the claims of a token signed here that expired less than `within` ago; `client_cookie` removed.
+- `ui/sdk/src/messaging.ts`: `ChatConfig.token`. With it, every call carries `Authorization: Bearer` and no cookie; the stream is read with npm `eventsource` (5.1, MIT) and a fetch that adds the header, since the browser's `EventSource` cannot send one. Without it, cookies as before.
+- `ui/a2ui/src/chat.ts`: `<megh-chat>` keeps the answered token in `localStorage` under `megh-guest:{tenant}`, sends it to the guest route on the next visit, and gives it to `Chat`; `token` is readable for the attachment field. `ui/a2ui/src/index.ts`: `Place.token`; `upload` sends it as a bearer token, else cookies.
+- `examples/common/identity.rs`: the browser keeps the answered token and sends it.
+- Tests: `tests/messaging_identity_test.rs` (no cookie; a member's cookie left alone; a reload with the token; a token expired 364 days ago is the same guest and can say, 366 days or another secret a new guest); `ui/sdk/test/messaging.test.ts` (stream and sends with the token); `ui/a2ui/test/chat.test.ts` (the newest token is sent back; stream and sends with it); `ui/a2ui/test/attachment.test.ts` (upload with the token).
+
 ## Decided, not built
 
 Nothing.
@@ -322,7 +337,7 @@ Nothing.
 - The browser's offline queue is in memory: a page reload while offline loses it.
 - A ready-made `updateDataModel` of the whole model (`path` omitted or `/`) replaces the frame's `meta` too, so the read mark is lost on that surface.
 - `<megh-chat>` takes its client from the guest route (cases A and B); case C's bearer token is not carried by the element.
-- A guest's token lives in the cookie until it expires; a visitor who comes back after that is a new guest, the earlier unanswered greeting lost (nothing was stored).
+- A visitor who comes back over a year after its token expired, or whose website storage was cleared, is a new guest, the earlier unanswered greeting lost (nothing was stored).
 - The read mark's `doneAll` is not in `@a2ui/web_core` 0.16's icon list; a surface naming it fails validation and is not drawn. A name from the list or an `svgPath` works.
 - A press is not drawn, so after a reload a form shows as it was sent, not as it was filled.
 - a2ui's `ChoicePicker` binds a list: a picked value arrives in the context as `["…"]`.

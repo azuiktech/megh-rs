@@ -1,3 +1,5 @@
+import { EventSource as BearerSource } from 'eventsource'
+
 /** One side of a conversation: a member of the tenant, or a client. */
 export type Party = { member: string } | { client: string }
 
@@ -52,16 +54,31 @@ export interface ChatConfig {
   client: string
   /** The member this client talks to. */
   member: string
+  /** A website's guest token (from the guest route), sent as `Authorization: Bearer` on every call; without it, the
+   *  calls sign in with cookies. */
+  token?: string
 }
 
 type Outgoing = { path: string; payload: unknown }
+type Source = Pick<EventSource, 'addEventListener' | 'close'>
+
+/** Fetch with `Authorization: Bearer {token}`. */
+const bearing = (token: string) => (url: string | URL, init: RequestInit): Promise<Response> => {
+  const headers = new Headers(init.headers)
+  headers.set('authorization', `Bearer ${token}`)
+  return fetch(String(url), { ...init, headers })
+}
+
+/** The events stream: with a token, read with fetch, since the browser's EventSource cannot send a header. */
+const stream = (url: string, token?: string): Source =>
+  token ? new BearerSource(url, { fetch: bearing(token) }) : new EventSource(url, { withCredentials: true })
 
 /** A client's conversation with one member: hears it over the events stream, says `opened` once that stream first
  *  opens (so the member's answer cannot arrive before it is heard), sends over HTTP, and keeps what it cannot send
  *  until the browser is back online. */
 export class Chat {
   #config: ChatConfig
-  #source: EventSource
+  #source: Source
   #queue: Outgoing[] = []
   #flushing: Promise<void> | undefined
   #messages: ((message: Message) => void)[] = []
@@ -70,7 +87,7 @@ export class Chat {
   constructor(config: ChatConfig) {
     this.#config = config
     const topic = `tenants/${config.tenant}/clients/${config.client}/members/${config.member}`
-    this.#source = new EventSource(`${config.events}/stream?topic=${encodeURIComponent(topic)}&history_limit=50`, { withCredentials: true })
+    this.#source = stream(`${config.events}/stream?topic=${encodeURIComponent(topic)}&history_limit=50`, config.token)
     this.#source.addEventListener(topic, (event) => this.#deliver(JSON.parse((event as MessageEvent).data)))
     this.#source.addEventListener('open', () => void this.send_event('opened'), { once: true })
     window.addEventListener('online', () => void this.#flush())
@@ -122,9 +139,10 @@ export class Chat {
   }
 
   async #post({ path, payload }: Outgoing): Promise<boolean> {
-    const { base, tenant, member } = this.#config
+    const { base, tenant, member, token } = this.#config
     const url = `${base}/tenants/${tenant}/members/${member}/${path}`
-    const init: RequestInit = { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }
-    return fetch(url, init).then(() => true, () => false)
+    const init: RequestInit = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }
+    const sent = token ? bearing(token)(url, init) : fetch(url, { ...init, credentials: 'include' })
+    return sent.then(() => true, () => false)
   }
 }

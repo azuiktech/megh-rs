@@ -136,7 +136,7 @@ let jwt = JwtSession::new(secret, ttl, pool.clone()).with_mint(mint);
 
 With no `mint`, a minted client has no role and holds nothing; with no lifecycle, a new tenant has no roles and its creator only its own `*`. `Permit` replaces the member's own grants: the hook above leaves the creator only the `admin` role's `*`.
 
-Flow of a minted client: `POST /tenants/{t}/guests` mints a client id; `issue_client` asks `mint` for its role and sets the token cookie (`sub` the client, `roles` `[role]`, `scope` that role's grants); nothing is stored. Its first answer is authorized by that token; `answered` stores the client with the token's role. A stored client's token reads role and grants from its row. A reload before the first answer asks `mint` again.
+Flow of a minted client: `POST /tenants/{t}/guests` mints a client id; `issue_client` asks `mint` for its role and the route answers the token (#345; `sub` the client, `roles` `[role]`, `scope` that role's grants); nothing is stored. Its first answer is authorized by that token; `answered` stores the client with the token's role. A stored client's token reads role and grants from its row. A reload before the first answer asks `mint` again.
 
 - `src/tenant/lifecycle.rs`: `Mint = fn(Db, Uuid) -> Future<Result<Option<String>, LifecycleError>>`, exported as `megh::Mint`.
 - `src/auth/access_token.rs`: `roles: Vec<String>` (RFC 9068 §2.2.3.1), left out when empty; a token without it decodes. `AccessToken::new(member)` puts the member's role.

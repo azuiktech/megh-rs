@@ -1,10 +1,13 @@
-//! Client identity: a guest is an id in the browser's token cookie and costs nothing until it answers; then it is a
-//! client with placeholder names, kept in the browser's session. When the chat shows who the guest is, its messages and
+//! Client identity: a guest is an id in the token the guest route answers, which the website keeps and sends back as a
+//! bearer token; it costs nothing until it answers; then it is a client with placeholder names, kept in the browser's
+//! session. When the chat shows who the guest is, its messages and
 //! attachments move to that client and the guest is soft-deleted with where it moved.
 
 use axum::extract::{Path, State};
 use axum::{Extension, Json};
-use axum_extra::extract::cookie::CookieJar;
+use axum::http::HeaderMap;
+use axum_extra::headers::{Authorization, HeaderMapExt, authorization::Bearer};
+use std::time::Duration;
 use futures_util::{TryStreamExt, stream};
 use serde::Serialize;
 use crate::Db;
@@ -17,7 +20,7 @@ use uuid::Uuid;
 use super::message::{Messaging, MessagingError, Party, Signal, scope};
 use crate::Topic;
 use crate::auth::rest::AppContext;
-use crate::auth::{AccessToken, JWT_COOKIE, JwtSession};
+use crate::auth::{AccessToken, JwtSession};
 
 /// The session key of the browser's client: the tenant and the client.
 pub(crate) const CLIENT: &str = "client";
@@ -93,13 +96,21 @@ pub fn guests(jwt: JwtSession) -> OpenApiRouter<AppContext> {
     OpenApiRouter::new().routes(routes!(guest)).layer(Extension(jwt))
 }
 
+/// How long after its token expired a guest is still the same guest when it comes back.
+const KEPT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
 #[derive(Serialize, ToSchema)]
 struct Guest {
     client_id: Uuid,
+    /// The guest's token, to send as `Authorization: Bearer`.
+    token: String,
+    /// Seconds until the token expires.
+    expires_in: u64,
 }
 
-/// The browser's client in the tenant: the one its token cookie or its session holds (or the client it moved to), or
-/// else a new guest, written nowhere until it answers; sets the token cookie for it.
+/// The visitor's client in the tenant: the one its bearer token names (one expired less than a year ago too) or its
+/// session holds (or the client it moved to), or else a new guest, written nowhere until it answers; with a token for
+/// it. Sets no cookie.
 #[utoipa::path(
     post,
     path = "/tenants/{tenant_id}/guests",
@@ -111,16 +122,18 @@ async fn guest(
     State(ctx): State<AppContext>,
     Extension(jwt): Extension<JwtSession>,
     session: Session,
-    jar: CookieJar,
+    headers: HeaderMap,
     Path(tenant_id): Path<Uuid>,
-) -> Result<(CookieJar, Json<Guest>), MessagingError> {
+) -> Result<Json<Guest>, MessagingError> {
     let tenant = tenant_id.to_string();
-    let carried = jar.get(JWT_COOKIE).and_then(|cookie| jwt.decode(cookie.value()).ok()).filter(|token| token.aud.contains(&tenant)).map(|token| token.sub);
+    let bearer = headers.typed_get::<Authorization<Bearer>>();
+    let carried = bearer.and_then(|Authorization(bearer)| jwt.decode_within(bearer.token(), KEPT)).filter(|token| token.aud.contains(&tenant)).map(|token| token.sub);
     let kept: Option<(Uuid, Uuid)> = session.get(CLIENT).await?;
     let known = carried.or(kept.filter(|(tenant, _)| *tenant == tenant_id).map(|(_, client)| client));
     let client_id = match known {
         Some(client) => current(&ctx.pool, tenant_id, client).await?.unwrap_or(client),
         None => Uuid::now_v7(),
     };
-    Ok((jwt.client_cookie(jar, tenant_id, client_id).await?, Json(Guest { client_id })))
+    let issued = jwt.issue_client(tenant_id, client_id).await?;
+    Ok(Json(Guest { client_id, token: issued.jwt, expires_in: issued.expires_in.as_secs() }))
 }

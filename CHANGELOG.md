@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-12-04
+- A guest's token is a bearer token, not a cookie. `POST /tenants/{t}/guests` answers `{ client_id, token, expires_in }` and sets no cookie; it keeps the client of a bearer token signed by megh that expired less than a year ago, else of the session, else mints one. `Chat` (`ui/sdk`) takes `token` and sends `Authorization: Bearer` on messages and the stream (read with `eventsource` over fetch, since `EventSource` sends no header); `<megh-chat>` keeps the token in `localStorage` (`megh-guest:{tenant}`) and sends it on uploads. Without a token both work as before. Breaking: the guest route no longer sets the `jwt_token` cookie (PR #NNN, issue #345)
+
 ## 2026-12-03
 - An appointment's payment is `AppointmentPayment` in the OpenAPI document, so booking and billing merged describe `payments_create` with billing's `Payment`; the Rust type and the wire format are unchanged (PR #344, issue #343)
 

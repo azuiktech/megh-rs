@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { A2uiLitElement, Catalog, DynamicStringSchema, DynamicValueSchema } from '@a2ui/web_core/v1_0';
 
 /** Where attachments go: the API base, the tenant and the member the signed-in client talks to. */
-export type Place = { base: string; tenant: string; member: string };
+export type Place = { base: string; tenant: string; member: string; token?: string };
 
 const FileDataSchema = z.object({ fileUri: z.string(), mimeType: z.string(), displayName: z.string() });
 const FileDataListSchema = z.array(FileDataSchema);
@@ -26,7 +26,8 @@ export const AttachmentApi = {
 export async function upload(place: Place, files: File[]): Promise<FileData[]> {
   const body = new FormData();
   files.forEach(file => body.append('files[]', file));
-  const response = await fetch(`${place.base}/tenants/${place.tenant}/members/${place.member}/attachments`, { method: 'POST', body, credentials: 'include' });
+  const signed: RequestInit = place.token ? { headers: { authorization: `Bearer ${place.token}` } } : { credentials: 'include' };
+  const response = await fetch(`${place.base}/tenants/${place.tenant}/members/${place.member}/attachments`, { method: 'POST', body, ...signed });
   if (!response.ok) throw new Error(`upload refused: ${response.status}`);
   return FileDataListSchema.parse(await response.json());
 }

@@ -8,19 +8,25 @@
 //   `reply_to`, the message it answers; `send_event(signal)` is `POST …/events` with `{signal}`.
 // - Once its stream first opens, the chat says so: `opened` is sent then, not before, and not again on a reconnect.
 // - A send that cannot reach the server is queued, and the queue is sent in order when the browser is back online.
+// - With a `token` (a website's guest, #345), every call carries `Authorization: Bearer {token}` and no cookie: the
+//   stream is read with fetch (npm `eventsource`), since the browser's EventSource cannot send a header.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Chat } from '../src/messaging'
+
+vi.mock('eventsource', () => ({ EventSource: class { constructor(url: string, init?: SourceInit) { return new FakeSource(url, init) } } }))
 
 const base = 'http://api.test/api/v1'
 const events = 'http://api.test/events'
 const topic = 'tenants/t1/clients/c1/members/m1'
 
+type SourceInit = EventSourceInit & { fetch?: (input: string, init: RequestInit) => Promise<Response> }
+
 class FakeSource {
   static last: FakeSource
   listeners: Record<string, ((event: MessageEvent) => void)[]> = {}
   closed = false
-  constructor(public url: string, public init?: EventSourceInit) {
+  constructor(public url: string, public init?: SourceInit) {
     FakeSource.last = this
   }
   addEventListener(type: string, listener: (event: MessageEvent) => void) {
@@ -35,17 +41,20 @@ class FakeSource {
 }
 
 let requests: { path: string; method: string; body: unknown }[]
+let sent: RequestInit[]
 let online: boolean
 let windowListeners: Record<string, (() => void)[]>
 
 beforeEach(() => {
   requests = []
+  sent = []
   online = true
   windowListeners = {}
   vi.stubGlobal('EventSource', FakeSource)
   vi.stubGlobal('window', { addEventListener: (type: string, listener: () => void) => (windowListeners[type] ??= []).push(listener) })
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (!online) throw new TypeError('Failed to fetch')
+    sent.push(init ?? {})
     requests.push({ path: url.replace(base, ''), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body as string) : undefined })
     return new Response(null, { status: 204 })
   }))
@@ -116,5 +125,23 @@ describe('chat', () => {
   it('stops following when closed', () => {
     open().close()
     expect(FakeSource.last.closed).toBe(true)
+  })
+
+  it('with a token, reads its stream with the bearer token and no cookie', async () => {
+    new Chat({ base, events, tenant: 't1', client: 'c1', member: 'm1', token: 'tok' })
+    expect(FakeSource.last.url).toBe(`${events}/stream?topic=${encodeURIComponent(topic)}&history_limit=50`)
+    expect(FakeSource.last.init?.withCredentials).not.toBe(true)
+    await FakeSource.last.init!.fetch!(FakeSource.last.url, { headers: { Accept: 'text/event-stream' } })
+    expect(new Headers(sent[0].headers).get('authorization')).toBe('Bearer tok')
+    expect(new Headers(sent[0].headers).get('accept')).toBe('text/event-stream')
+    expect(sent[0].credentials).not.toBe('include')
+  })
+
+  it('with a token, sends with the bearer token and no cookie', async () => {
+    const chat = new Chat({ base, events, tenant: 't1', client: 'c1', member: 'm1', token: 'tok' })
+    await chat.send({ text: 'Hi' })
+    await chat.send_event('typing_on')
+    expect(sent.map((init) => new Headers(init.headers).get('authorization'))).toEqual(['Bearer tok', 'Bearer tok'])
+    expect(sent.map((init) => init.credentials)).not.toContain('include')
   })
 })

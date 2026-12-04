@@ -52,6 +52,17 @@ describe('upload', () => {
     expect((init.body as FormData).getAll('files[]').map(f => (f as File).name)).toEqual(['a.png']);
   });
 
+  it('with a token, posts with the bearer token and no cookie', async () => {
+    const fetch = vi.fn(async () => new Response('[]', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+
+    await upload({ ...place, token: 'tok' }, [new File(['x'], 'a.txt')]);
+
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer tok');
+    expect(init.credentials).not.toBe('include');
+  });
+
   it('fails when the server refuses, such as over the size cap', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 413 })));
     await expect(upload(place, [new File(['x'], 'big.bin')])).rejects.toThrow('413');

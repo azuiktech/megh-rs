@@ -27,5 +27,8 @@
     "vite": "^8.4.0",
     "vite-plugin-dts": "^5.1.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "eventsource": "^5.1.7"
   }
 }

@@ -271,10 +271,12 @@ impl Browser {
         browser.following().await
     }
 
-    /// Calls the guest route (again): the client this browser is now, and its event stream.
+    /// Calls the guest route (again), with the token it holds: the client this browser is now, its token, and its event
+    /// stream.
     pub async fn opened(mut self) -> Fallible<Self> {
         let response = self.post(&format!("tenants/{}/guests", self.tenant), json!({})).await?;
         self.client = response["client_id"].as_str().ok_or("no client")?.parse()?;
+        self.bearer = Some(response["token"].as_str().ok_or("no token")?.to_string());
         println!("  browser is   client {}", self.client);
         self.following().await
     }

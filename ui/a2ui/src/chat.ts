@@ -46,6 +46,7 @@ export class ChatElement extends LitElement {
   @state() private replying: Entry | undefined;
 
   #chat: Chat | undefined;
+  #token: string | undefined;
   #processor = this.#renderer();
   #surfaces = new Map<string, Surface>();
   #typed = false;
@@ -69,10 +70,21 @@ export class ChatElement extends LitElement {
     return this.#chat?.send_event(signal) ?? Promise.resolve();
   }
 
+  /** The guest token the chat sends, once the guest route answered one. */
+  get token(): string | undefined {
+    return this.#token;
+  }
+
+  /** Asks the guest route for its client, with the guest token the website kept, and keeps the one it answers. */
   async #connect(): Promise<void> {
-    const response = await fetch(`${this.base}/tenants/${this.tenant}/guests`, { method: 'POST', credentials: 'include' });
-    const { client_id: client } = (await response.json()) as { client_id: string };
-    this.#chat = new Chat({ base: this.base, events: this.events, tenant: this.tenant, client, member: this.member });
+    const key = `megh-guest:${this.tenant}`;
+    const held = localStorage.getItem(key);
+    const headers: HeadersInit = held ? { authorization: `Bearer ${held}` } : {};
+    const response = await fetch(`${this.base}/tenants/${this.tenant}/guests`, { method: 'POST', credentials: 'include', headers });
+    const { client_id: client, token } = (await response.json()) as { client_id: string; token?: string };
+    this.#token = token;
+    if (token) localStorage.setItem(key, token);
+    this.#chat = new Chat({ base: this.base, events: this.events, tenant: this.tenant, client, member: this.member, token });
     this.#chat.on(message => this.#heard(message));
     this.#chat.on_event(notice => this.#noticed(notice));
   }

@@ -1,5 +1,5 @@
 //! Client identity (PRD 11.8): a token for a known client, a guest from the public route that costs nothing until it
-//! answers (then kept in the session), the
+//! answers (then kept in the session) and whose token is a bearer token the route answers, never a cookie (#345), the
 //! guest's chat moved to the client it turns out to be, and the broker letting a client follow only its own topics.
 
 #[macro_use]
@@ -12,6 +12,7 @@ use axum::http::{Request, Response, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::{Extension, Router};
 use megh::auth::rest::AppContext;
+use jsonwebtoken::{EncodingKey, Header, encode, get_current_timestamp};
 use megh::auth::{AccessToken, JWT_COOKIE, JwtSession, jwt_session};
 use megh::messaging::{File, Messaging, MessagingError, Notice, Party, Signal, Surface};
 use megh::tenant::Role;
@@ -86,19 +87,29 @@ async fn json(response: Response<Body>) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
-/// The browser's first visit: the guest's id, its session cookie and its token cookie.
-async fn visit(app: &Router, tenant: Uuid, session: &str) -> (Uuid, String, String) {
-    let response = call(app, &format!("/api/v1/tenants/{tenant}/guests"), session, None, json!({})).await;
+/// The website's visit, holding `held` or no token: the guest's id and the token the route answers. The route sets no
+/// token cookie.
+async fn visit(app: &Router, tenant: Uuid, held: Option<&str>) -> (Uuid, String) {
+    let response = call(app, &format!("/api/v1/tenants/{tenant}/guests"), "", held, json!({})).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let session = set(&response, "id").unwrap_or_else(|| session.to_string());
-    let token = set(&response, JWT_COOKIE).unwrap();
-    let id = json(response).await["client_id"].as_str().unwrap().parse().unwrap();
-    (id, session, token)
+    assert_eq!(set(&response, JWT_COOKIE), None, "the guest route sets no token cookie");
+    let answer = json(response).await;
+    (answer["client_id"].as_str().unwrap().parse().unwrap(), answer["token"].as_str().unwrap().to_string())
 }
 
-async fn say(app: &Router, tenant: Uuid, member: Uuid, cookie: &str, text: &str) -> Response<Body> {
-    call(app, &format!("/api/v1/tenants/{tenant}/members/{member}/messages"), cookie, None, json!({"body": {"text": text}})).await
+/// A message from the guest holding `token`.
+async fn say(app: &Router, tenant: Uuid, member: Uuid, token: &str, text: &str) -> Response<Body> {
+    call(app, &format!("/api/v1/tenants/{tenant}/members/{member}/messages"), "", Some(token), json!({"body": {"text": text}})).await
 }
+
+/// A guest token for `client` that expired `ago` before now, signed with `secret`.
+fn lapsed(secret: &[u8], tenant: Uuid, client: Uuid, ago: Duration) -> String {
+    let exp = get_current_timestamp() - ago.as_secs();
+    let token = AccessToken { sub: client, iss: "megh".into(), aud: vec![tenant.to_string()], exp, iat: exp - 300, client_id: "megh".into(), scope: CHAT.join(" "), roles: vec!["walk-in".into()] };
+    encode(&Header::default(), &token, &EncodingKey::from_secret(secret)).unwrap()
+}
+
+const DAY: u64 = 24 * 60 * 60;
 
 async fn stored(pool: &Db, client: Uuid) -> i64 {
     Db::query_scalar("SELECT count(*) FROM messages WHERE client_id = $1").bind(client).fetch_one(pool).await.unwrap()
@@ -141,18 +152,31 @@ async fn guests(pool: &Db, tenant: Uuid) -> i64 {
     Db::query_scalar("SELECT count(*) FROM clients WHERE tenant_id = $1").bind(tenant).fetch_one(pool).await.unwrap()
 }
 
-dual!(a_visit_writes_no_client_no_session_and_no_message);
-async fn a_visit_writes_no_client_no_session_and_no_message(pool: Db) {
+dual!(a_visit_answers_a_token_and_writes_no_client_no_session_no_message_and_no_cookie);
+async fn a_visit_answers_a_token_and_writes_no_client_no_session_no_message_and_no_cookie(pool: Db) {
     let salon = tenant(&pool, "Salon").await;
     let app = app(pool.clone(), Broker::new());
 
     let response = call(&app, &format!("/api/v1/tenants/{salon}/guests"), "", None, json!({})).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert!(set(&response, JWT_COOKIE).is_some());
-    assert_eq!(set(&response, "id"), None, "no session is written");
-    let guest: Uuid = json(response).await["client_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(response.headers().get_all(header::SET_COOKIE).iter().count(), 0, "no cookie, no session");
+    let answer = json(response).await;
+    let guest: Uuid = answer["client_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(answer["expires_in"], 300);
+    assert!(answer["token"].as_str().is_some_and(|token| !token.is_empty()));
     assert_eq!((guests(&pool, salon).await, stored(&pool, guest).await), (0, 0));
+}
+
+dual!(a_members_token_cookie_is_left_alone);
+async fn a_members_token_cookie_is_left_alone(pool: Db) {
+    let salon = tenant(&pool, "Salon").await;
+    let app = app(pool.clone(), Broker::new());
+
+    let response = call(&app, &format!("/api/v1/tenants/{salon}/guests"), &format!("{JWT_COOKIE}=a-members-token"), None, json!({})).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(set(&response, JWT_COOKIE), None);
 }
 
 dual!(a_reload_is_the_same_guest);
@@ -160,11 +184,47 @@ async fn a_reload_is_the_same_guest(pool: Db) {
     let salon = tenant(&pool, "Salon").await;
     let app = app(pool.clone(), Broker::new());
 
-    let (guest, _, token) = visit(&app, salon, "").await;
-    let (again, _, _) = visit(&app, salon, &token).await;
+    let (guest, token) = visit(&app, salon, None).await;
+    let (again, _) = visit(&app, salon, Some(&token)).await;
 
     assert_eq!(again, guest);
     assert_eq!(guests(&pool, salon).await, 0);
+}
+
+dual!(a_guest_whose_token_expired_less_than_a_year_ago_is_the_same_guest);
+async fn a_guest_whose_token_expired_less_than_a_year_ago_is_the_same_guest(pool: Db) {
+    let salon = tenant(&pool, "Salon").await;
+    let app = app(pool.clone(), Broker::new());
+    let (guest, token) = visit(&app, salon, None).await;
+    assert_eq!(say(&app, salon, Uuid::now_v7(), &token, "hello").await.status(), StatusCode::OK);
+
+    let (back, renewed) = visit(&app, salon, Some(&lapsed(SECRET, salon, guest, Duration::from_secs(364 * DAY)))).await;
+
+    assert_eq!(back, guest);
+    assert_eq!(say(&app, salon, Uuid::now_v7(), &renewed, "back again").await.status(), StatusCode::OK);
+    assert_eq!(stored(&pool, guest).await, 2);
+}
+
+dual!(a_guest_whose_token_expired_over_a_year_ago_is_a_new_guest);
+async fn a_guest_whose_token_expired_over_a_year_ago_is_a_new_guest(pool: Db) {
+    let salon = tenant(&pool, "Salon").await;
+    let app = app(pool.clone(), Broker::new());
+    let (guest, _) = visit(&app, salon, None).await;
+
+    let (back, _) = visit(&app, salon, Some(&lapsed(SECRET, salon, guest, Duration::from_secs(366 * DAY)))).await;
+
+    assert_ne!(back, guest);
+}
+
+dual!(a_token_signed_with_another_secret_is_a_new_guest);
+async fn a_token_signed_with_another_secret_is_a_new_guest(pool: Db) {
+    let salon = tenant(&pool, "Salon").await;
+    let app = app(pool.clone(), Broker::new());
+    let (guest, _) = visit(&app, salon, None).await;
+
+    let (back, _) = visit(&app, salon, Some(&lapsed(b"another-secret-of-thirty-two-byte", salon, guest, Duration::from_secs(DAY)))).await;
+
+    assert_ne!(back, guest);
 }
 
 dual!(the_first_answer_writes_the_guest);
@@ -172,7 +232,7 @@ async fn the_first_answer_writes_the_guest(pool: Db) {
     let salon = tenant(&pool, "Salon").await;
     let app = app(pool.clone(), Broker::new());
 
-    let (guest, _, token) = visit(&app, salon, "").await;
+    let (guest, token) = visit(&app, salon, None).await;
     let answered = say(&app, salon, Uuid::now_v7(), &token, "hello").await;
 
     assert_eq!(answered.status(), StatusCode::OK);
@@ -193,8 +253,8 @@ async fn a_guest_in_another_tenant_is_another_guest(pool: Db) {
     let (salon, spa) = (tenant(&pool, "Salon").await, tenant(&pool, "Spa").await);
     let app = app(pool.clone(), Broker::new());
 
-    let (at_salon, session, _) = visit(&app, salon, "").await;
-    let (at_spa, _, _) = visit(&app, spa, &session).await;
+    let (at_salon, token) = visit(&app, salon, None).await;
+    let (at_spa, _) = visit(&app, spa, Some(&token)).await;
 
     assert_ne!(at_spa, at_salon);
 }
@@ -204,10 +264,10 @@ async fn an_answered_guests_expired_token_is_renewed_from_the_session(pool: Db) 
     let salon = tenant(&pool, "Salon").await;
     let app = app(pool.clone(), Broker::new());
 
-    let (guest, _, token) = visit(&app, salon, "").await;
+    let (guest, token) = visit(&app, salon, None).await;
     let answered = say(&app, salon, Uuid::now_v7(), &token, "hello").await;
     let session = set(&answered, "id").unwrap();
-    let renewed = say(&app, salon, Uuid::now_v7(), &session, "back again").await;
+    let renewed = call(&app, &format!("/api/v1/tenants/{salon}/members/{}/messages", Uuid::now_v7()), &session, None, json!({"body": {"text": "back again"}})).await;
 
     assert_eq!(renewed.status(), StatusCode::OK);
     assert!(set(&renewed, JWT_COOKIE).is_some());
@@ -223,7 +283,7 @@ async fn identifying_moves_the_guests_chat_to_the_client_and_removes_the_guest(p
     let messaging = Messaging::new(pool.clone(), broker, salon).with_files_at(BASE);
     let agent = Party::Member(Uuid::now_v7());
 
-    let (guest, _, token) = visit(&app, salon, "").await;
+    let (guest, token) = visit(&app, salon, None).await;
     say(&app, salon, match agent { Party::Member(id) => id, Party::Client(id) => id }, &token, "book a haircut").await;
     messaging.send(Surface::new().text("Who are you?"), agent, Party::Client(guest)).await.unwrap();
     messaging.attach(File { name: "a.txt".into(), mime_type: "text/plain".into(), bytes: b"hi".to_vec() }, Party::Client(guest), agent).await.unwrap();
@@ -248,12 +308,12 @@ async fn after_the_move_the_same_browser_is_the_client(pool: Db) {
     let app = app(pool.clone(), broker.clone());
     let messaging = Messaging::new(pool.clone(), broker, salon);
 
-    let (guest, _, first) = visit(&app, salon, "").await;
+    let (guest, first) = visit(&app, salon, None).await;
     let answered = say(&app, salon, Uuid::now_v7(), &first, "hello").await;
     let session = set(&answered, "id").unwrap();
     messaging.identify(guest, ada).await.unwrap();
-    let (now, _, token) = visit(&app, salon, &format!("{first}; {session}")).await;
-    let renewed = say(&app, salon, Uuid::now_v7(), &session, "renewed as Ada").await;
+    let (now, token) = visit(&app, salon, Some(&first)).await;
+    let renewed = call(&app, &format!("/api/v1/tenants/{salon}/members/{}/messages", Uuid::now_v7()), &session, None, json!({"body": {"text": "renewed as Ada"}})).await;
 
     assert_eq!(now, ada);
     assert_eq!(say(&app, salon, Uuid::now_v7(), &token, "as Ada").await.status(), StatusCode::OK);

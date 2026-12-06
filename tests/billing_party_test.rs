@@ -1,5 +1,5 @@
-//! S6c (docs/TPD-billing.md section 7, #227): an invoice is receivable (the tenant bills a party) or payable (a bill
-//! to the tenant; a PO while it is a draft). The other party is a client of the tenant or a tenant.
+//! docs/TPD-billing.md section 8: a trade has a buyer and a seller, one of them the tenant, the other a client of the
+//! tenant or a tenant. A purchase order is a trade the tenant buys, at the order stage.
 
 #[macro_use]
 mod common;
@@ -74,12 +74,17 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode
     )
 }
 
-fn draft(party_kind: &str, party: Uuid) -> Value {
-    json!({"party_kind": party_kind, "party_id": party, "status": "draft", "date": "2026-10-27", "due_date": "2026-11-26", "currency": "USD"})
+fn draft(mine: Uuid, buyer_kind: &str, buyer: Uuid) -> Value {
+    json!({"seller_kind": "tenant", "seller_id": mine, "buyer_kind": buyer_kind, "buyer_id": buyer, "status": "draft", "date": "2026-10-27", "due_date": "2026-11-26", "currency": "USD"})
 }
 
-dual!(an_invoice_bills_a_client_or_a_tenant);
-async fn an_invoice_bills_a_client_or_a_tenant(pool: Db) {
+/// The tenant buys from `seller`.
+fn bought(mine: Uuid, seller_kind: &str, seller: Uuid) -> Value {
+    json!({"buyer_kind": "tenant", "buyer_id": mine, "seller_kind": seller_kind, "seller_id": seller, "status": "draft", "date": "2026-10-27", "due_date": "2026-11-26", "currency": "USD"})
+}
+
+dual!(a_trade_is_between_the_tenant_and_a_client_or_a_tenant);
+async fn a_trade_is_between_the_tenant_and_a_client_or_a_tenant(pool: Db) {
     let mine = tenant(&pool, "Salon").await;
     let other = tenant(&pool, "Other salon").await;
     let ada = client(&pool, mine, "Ada", None).await;
@@ -87,57 +92,48 @@ async fn an_invoice_bills_a_client_or_a_tenant(pool: Db) {
     let app = app(pool, mine);
     let invoices = format!("/api/v1/tenants/{mine}/invoices");
 
-    let (status, to_ada) = call(&app, "POST", &invoices, draft("client", ada)).await;
+    let (status, to_ada) = call(&app, "POST", &invoices, draft(mine, "client", ada)).await;
     assert_eq!(status, StatusCode::OK, "{to_ada}");
     assert_eq!(
-        (
-            to_ada["kind"].clone(),
-            to_ada["party_kind"].clone(),
-            to_ada["party_id"].clone(),
-            to_ada["reference"].clone()
-        ),
-        (json!("receivable"), json!("client"), json!(ada), json!("")),
-        "receivable unless told"
+        (to_ada["stage"].clone(), to_ada["buyer_kind"].clone(), to_ada["buyer_id"].clone(), to_ada["seller_id"].clone(), to_ada["sent_by"].clone(), to_ada["reference"].clone()),
+        (json!("invoice"), json!("client"), json!(ada), json!(mine), Value::Null, json!("")),
+        "an invoice unless told"
     );
-    assert_eq!(
-        to_ada["customer_id"],
-        Value::Null,
-        "the party replaces the customer"
-    );
+    assert_eq!((to_ada["kind"].clone(), to_ada["party_id"].clone()), (Value::Null, Value::Null), "buyer and seller replace kind and party");
 
-    let (status, to_tenant) = call(&app, "POST", &invoices, draft("tenant", other)).await;
+    let (status, to_tenant) = call(&app, "POST", &invoices, draft(mine, "tenant", other)).await;
     assert_eq!(status, StatusCode::OK, "{to_tenant}");
+    let (status, from_tenant) = call(&app, "POST", &invoices, bought(mine, "tenant", other)).await;
+    assert_eq!(status, StatusCode::OK, "{from_tenant}");
 
     for (case, body) in [
-        ("another tenant's client", draft("client", theirs)),
-        ("no such client", draft("client", Uuid::now_v7())),
-        ("no such tenant", draft("tenant", Uuid::now_v7())),
-        ("a client named as a tenant", draft("tenant", ada)),
-        ("an unknown party kind", draft("supplier", ada)),
+        ("another tenant's client", draft(mine, "client", theirs)),
+        ("no such client", draft(mine, "client", Uuid::now_v7())),
+        ("no such tenant", draft(mine, "tenant", Uuid::now_v7())),
+        ("a client named as a tenant", draft(mine, "tenant", ada)),
+        ("an unknown party kind", draft(mine, "supplier", ada)),
+        ("the tenant on both sides", draft(mine, "tenant", mine)),
+        ("the tenant on neither side", bought(other, "client", ada)),
+        ("a receipt is not raised", { let mut body = draft(mine, "client", ada); body["stage"] = json!("receipt"); body }),
+        ("sent_by is set by sending", { let mut body = draft(mine, "client", ada); body["sent_by"] = json!("seller"); body }),
     ] {
-        assert_eq!(
-            call(&app, "POST", &invoices, body).await.0,
-            StatusCode::BAD_REQUEST,
-            "{case}"
-        );
+        assert_eq!(call(&app, "POST", &invoices, body).await.0, StatusCode::BAD_REQUEST, "{case}");
     }
 
     let item = format!("{invoices}/{}", to_ada["id"].as_str().unwrap());
     for (field, value) in [
-        ("party_id", json!(other)),
-        ("party_kind", json!("tenant")),
-        ("kind", json!("payable")),
+        ("buyer_id", json!(other)),
+        ("buyer_kind", json!("tenant")),
+        ("seller_id", json!(other)),
+        ("stage", json!("order")),
+        ("sent_by", json!("seller")),
     ] {
-        assert_eq!(
-            call(&app, "PATCH", &item, json!({field: value})).await.0,
-            StatusCode::BAD_REQUEST,
-            "{field} is not patched"
-        );
+        assert_eq!(call(&app, "PATCH", &item, json!({field: value})).await.0, StatusCode::BAD_REQUEST, "{field} is not patched");
     }
 }
 
-dual!(a_payable_draft_is_a_purchase_order);
-async fn a_payable_draft_is_a_purchase_order(pool: Db) {
+dual!(a_purchase_order_is_a_trade_the_tenant_buys_at_the_order_stage);
+async fn a_purchase_order_is_a_trade_the_tenant_buys_at_the_order_stage(pool: Db) {
     let mine = tenant(&pool, "Salon").await;
     let wholesaler = client(&pool, mine, "Colour Wholesale", Some("supplier")).await;
     let app = app(pool, mine);
@@ -147,38 +143,22 @@ async fn a_payable_draft_is_a_purchase_order(pool: Db) {
         "region": "CA", "postal_code": "94104", "country": "US"
     });
 
-    let mut order = draft("client", wholesaler);
-    order["kind"] = json!("payable");
+    let mut order = bought(mine, "client", wholesaler);
+    order["stage"] = json!("order");
     order["reference"] = json!("PO-1001");
     order["delivery_date"] = json!("2026-11-02");
     order["deliver_to"] = address.clone();
     let (status, po) = call(&app, "POST", &invoices, order).await;
     assert_eq!(status, StatusCode::OK, "{po}");
     assert_eq!(
-        (
-            po["kind"].clone(),
-            po["status"].clone(),
-            po["reference"].clone(),
-            po["delivery_date"].clone(),
-            po["deliver_to"].clone()
-        ),
-        (
-            json!("payable"),
-            json!("draft"),
-            json!("PO-1001"),
-            json!("2026-11-02"),
-            address
-        )
+        (po["stage"].clone(), po["status"].clone(), po["buyer_id"].clone(), po["reference"].clone(), po["delivery_date"].clone(), po["deliver_to"].clone()),
+        (json!("order"), json!("draft"), json!(mine), json!("PO-1001"), json!("2026-11-02"), address)
     );
 
     let item = format!("{invoices}/{}", po["id"].as_str().unwrap());
     let (status, billed) = call(&app, "PATCH", &item, json!({"reference": "WH-77"})).await;
-    assert_eq!(
-        (status, billed["reference"].clone()),
-        (StatusCode::OK, json!("WH-77")),
-        "the supplier's bill number replaces the PO number while a draft"
-    );
-    let payables = format!("{invoices}?filter=kind%20%3D%20%22payable%22");
-    let (_, page) = call(&app, "GET", &payables, Value::Null).await;
+    assert_eq!((status, billed["reference"].clone()), (StatusCode::OK, json!("WH-77")), "the reference changes while a draft");
+    let orders = format!("{invoices}?filter=stage%20%3D%20%22order%22");
+    let (_, page) = call(&app, "GET", &orders, Value::Null).await;
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
 }

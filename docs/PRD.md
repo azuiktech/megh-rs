@@ -19,7 +19,7 @@ Marks: `✅` shipped · `[~]` partly shipped, with what is missing named · `[ ]
 | 9 | Booking: services, providers, resources, clients, schedules, availability search, book, cancel, reschedule | [~] reschedule not confirmed | [TPD-booking](TPD-booking.md) |
 | 10 | Durable events: events are held in the database, not in memory; each is delivered exactly once in practice (very high probability); back pressure on slow consumers; events are held while a connection is poor, for front ends and for back-end consumers | [~] live push and catch-up from memory done; database storage, back pressure and holding for back-end consumers not started | [TPD-events](TPD-events.md) |
 | 11 | Messaging between a user and the business's agent (below) | [~] surfaces, forms from a schema, labels, attachments, client identity, sending, events, catch-up, reactions, reply-to and the web chat done; quick-reply-style template limits not enforced | [TPD-messaging](TPD-messaging.md) |
-| 12 | Invoicing and payment: invoices (receivable and payable), lines, taxes, numbering, payments, refunds | [~] | [TPD-billing](TPD-billing.md) |
+| 12 | Invoicing and payment: one trade from RFQ to quote, order, invoice and receipt, raised by the buyer or the seller and negotiated by revising it; lines, taxes, numbering, payments, refunds | [~] the other tenant answering a trade between two tenants missing | [TPD-billing](TPD-billing.md) |
 
 ## Messaging (feature 11)
 

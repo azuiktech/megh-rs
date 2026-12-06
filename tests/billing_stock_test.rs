@@ -60,16 +60,17 @@ async fn on_hand(pool: &Db, tenant: Uuid, product: Uuid) -> Option<String> {
         .unwrap()
 }
 
-/// An open invoice of 100.00 with one line of `quantity` of the product.
+/// A sent invoice of 100.00 with one line of `quantity` of the product.
 async fn invoice(pool: &Db, tenant: Uuid, kind: &str, product: Uuid, quantity: i32) -> Uuid {
     let id: Uuid = Db::query_scalar(
-        "INSERT INTO billing_invoices (tenant_id, id, party_id, party_kind, kind, number, status, date, due_date, currency, total, balance_due)
-         VALUES ($1, uuidv7(), $1, 'tenant', $2, uuidv7()::text, 'open', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",
-    ).sqlite("INSERT INTO billing_invoices (tenant_id, id, party_id, party_kind, kind, number, status, date, due_date, currency, total, balance_due)
-         VALUES ($1, (unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))), $1, 'tenant', $2, lower(hex((unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))))), 'open', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",)
+        "INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
+         VALUES ($1, uuidv7(), CASE WHEN $2 = 'payable' THEN $4 ELSE $1 END, CASE WHEN $2 = 'payable' THEN 'client' ELSE 'tenant' END, CASE WHEN $2 = 'payable' THEN $1 ELSE $4 END, CASE WHEN $2 = 'payable' THEN 'tenant' ELSE 'client' END, 'seller', uuidv7()::text, 'sent', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",
+    ).sqlite("INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
+         VALUES ($1, (unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))), CASE WHEN $2 = 'payable' THEN $4 ELSE $1 END, CASE WHEN $2 = 'payable' THEN 'client' ELSE 'tenant' END, CASE WHEN $2 = 'payable' THEN $1 ELSE $4 END, CASE WHEN $2 = 'payable' THEN 'tenant' ELSE 'client' END, 'seller', lower(hex((unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))))), 'sent', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",)
     .bind(tenant)
     .bind(kind)
     .bind(HUNDRED)
+    .bind(Uuid::now_v7())
     .fetch_one(pool)
     .await
     .unwrap();

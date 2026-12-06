@@ -496,14 +496,20 @@ CREATE TABLE IF NOT EXISTS billing_taxes (
     PRIMARY KEY (tenant_id, id)
 );
 
--- An invoice is receivable or payable (a bill; a PO while a draft), and its other party is a client of the tenant or
--- a tenant. A line names a product, a service and its appointment, or neither.
+-- A trade between a buyer and a seller, one of them the tenant and the other a client of the tenant or a tenant. Its
+-- stage moves from RFQ to receipt while its id and number stay. A line names a product, a service and its
+-- appointment, or neither.
 CREATE TABLE IF NOT EXISTS billing_invoices (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id UUID NOT NULL,
-    party_id UUID NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'invoice' CHECK (stage IN ('rfq', 'quote', 'order', 'invoice', 'receipt')),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'sent', 'declined', 'expired', 'void')),
+    sent_by TEXT CHECK (sent_by IN ('buyer', 'seller')),
+    buyer_id UUID NOT NULL,
+    buyer_kind TEXT NOT NULL CHECK (buyer_kind IN ('client', 'tenant')),
+    seller_id UUID NOT NULL,
+    seller_kind TEXT NOT NULL CHECK (seller_kind IN ('client', 'tenant')),
     number TEXT,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'void')),
     date DATE NOT NULL,
     due_date DATE NOT NULL,
     currency TEXT NOT NULL CHECK (char_length(currency) = 3),
@@ -518,16 +524,16 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
-    party_kind TEXT NOT NULL DEFAULT 'tenant' CHECK (party_kind IN ('client', 'tenant')),
-    kind TEXT NOT NULL DEFAULT 'receivable' CHECK (kind IN ('receivable', 'payable')),
     reference TEXT NOT NULL DEFAULT '',
     delivery_date DATE,
     deliver_to JSONB,
     PRIMARY KEY (tenant_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE status = 'open' AND balance_due > 0 AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_party ON billing_invoices (tenant_id, party_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_reference ON billing_invoices (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
@@ -539,7 +545,7 @@ CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     appointment_id UUID,
     description TEXT NOT NULL,
     quantity NUMERIC NOT NULL CHECK (quantity >= 0),
-    unit_price BIGINT NOT NULL,
+    unit_price BIGINT,
     discount NUMERIC NOT NULL DEFAULT 0 CHECK (discount BETWEEN 0 AND 100),
     tax_ids UUID[] NOT NULL DEFAULT '{}',
     sub_total BIGINT NOT NULL DEFAULT 0,

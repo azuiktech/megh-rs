@@ -4,7 +4,7 @@
 mod common;
 
 use chrono::{NaiveDate, Utc};
-use megh::billing::invoice::{Invoice, InvoiceKind, InvoiceStatus, PartyKind};
+use megh::billing::invoice::{Invoice, InvoiceStatus, PartyKind, Side, Stage};
 use megh::billing::invoice_line::InvoiceLine;
 use megh::billing::payment::{Payment, PaymentStatus};
 use megh::billing::tax::Tax;
@@ -48,9 +48,12 @@ fn invoice(tenant: Uuid, customer: Uuid) -> Invoice {
         created_at: Utc::now(),
         updated_at: None,
         deleted_at: None,
-        kind: InvoiceKind::Receivable,
-        party_id: customer,
-        party_kind: PartyKind::Tenant,
+        stage: Stage::Invoice,
+        sent_by: None,
+        buyer_id: customer,
+        buyer_kind: PartyKind::Tenant,
+        seller_id: tenant,
+        seller_kind: PartyKind::Tenant,
         number: None,
         status: InvoiceStatus::Draft,
         date: day(),
@@ -84,7 +87,7 @@ fn line(tenant: Uuid, invoice_id: Uuid) -> InvoiceLine {
         appointment_id: None,
         description: name("Tooth cleaning"),
         quantity: Quantity::try_new(Decimal::new(15, 1)).unwrap(),
-        unit_price: Micros::new(80_000_000),
+        unit_price: Some(Micros::new(80_000_000)),
         discount: Percent::default(),
         tax_ids: vec![],
         sub_total: Micros::default(),
@@ -121,7 +124,8 @@ async fn every_entity_is_stored_and_read_back(pool: Db) {
     let address = Address { line_1: name("1 Main St"), line_2: None, city: name("Austin"), region: name("TX"), postal_code: name("78701"), country: celes::Country::from_alpha2("US").unwrap() };
     let sent = Invoice {
         number: Some(name("INV-0001")),
-        status: InvoiceStatus::Open,
+        status: InvoiceStatus::Sent,
+        sent_by: Some(Side::Seller),
         bill_to: Some(address),
         comments: "thank you".into(),
         total: Micros::new(120_000_000),

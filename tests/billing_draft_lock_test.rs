@@ -42,8 +42,8 @@ async fn call(app: Router, method: &'static str, uri: String, body: Value) -> (S
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-fn invoice(customer: Uuid) -> Value {
-    json!({"party_kind": "tenant", "party_id": customer, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD"})
+fn invoice(seller: Uuid, customer: Uuid) -> Value {
+    json!({"seller_kind": "tenant", "seller_id": seller, "buyer_kind": "tenant", "buyer_id": customer, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD"})
 }
 
 fn line(invoice: &str) -> Value {
@@ -54,17 +54,17 @@ fn line(invoice: &str) -> Value {
 async fn draft(pool: &Db) -> (String, String, Router, Uuid) {
     let (mine, ada) = (tenant(pool, "Clinic").await, tenant(pool, "Ada").await);
     let app = app(pool.clone(), mine);
-    let (_, created) = call(app.clone(), "POST", format!("/api/v1/tenants/{mine}/invoices"), invoice(ada)).await;
+    let (_, created) = call(app.clone(), "POST", format!("/api/v1/tenants/{mine}/invoices"), invoice(mine, ada)).await;
     let id = created["id"].as_str().unwrap().to_string();
     let (_, added) = call(app.clone(), "POST", format!("/api/v1/tenants/{mine}/invoiceLines"), line(&id)).await;
     (id, added["id"].as_str().unwrap().to_string(), app, mine)
 }
 
-/// What `:open` does to the invoice, left uncommitted: it is locked and open, with a number.
+/// What `:send` does to the invoice, left uncommitted: it is locked and sent, with a number.
 async fn opening(pool: &Db, id: &str) -> Tx {
     let mut transaction = pool.begin().await.unwrap();
     Db::query("SELECT 1 FROM billing_invoices WHERE id = $1::uuid FOR UPDATE").sqlite("SELECT 1 FROM billing_invoices WHERE id = unhex(replace($1, '-', ''))").bind(id).execute(&mut transaction).await.unwrap();
-    Db::query("UPDATE billing_invoices SET status = 'open', number = 'INV-1' WHERE id = $1::uuid").sqlite("UPDATE billing_invoices SET status = 'open', number = 'INV-1' WHERE id = unhex(replace($1, '-', ''))").bind(id).execute(&mut transaction).await.unwrap();
+    Db::query("UPDATE billing_invoices SET status = 'sent', sent_by = 'seller', number = 'INV-1' WHERE id = $1::uuid").sqlite("UPDATE billing_invoices SET status = 'sent', sent_by = 'seller', number = 'INV-1' WHERE id = unhex(replace($1, '-', ''))").bind(id).execute(&mut transaction).await.unwrap();
     transaction
 }
 
@@ -108,9 +108,9 @@ async fn an_invoice_replaced_while_it_opens_is_refused_and_stays_open(pool: Db) 
     let (id, _, app, mine) = draft(&pool).await;
     let customer = tenant(&pool, "Bea").await;
 
-    let status = while_opening(&pool, &id, call(app, "PUT", format!("/api/v1/tenants/{mine}/invoices/{id}"), invoice(customer))).await;
+    let status = while_opening(&pool, &id, call(app, "PUT", format!("/api/v1/tenants/{mine}/invoices/{id}"), invoice(mine, customer))).await;
 
-    assert_eq!((status, stored(&pool, &id).await), (StatusCode::CONFLICT, ("open".into(), Some("INV-1".into()), false)));
+    assert_eq!((status, stored(&pool, &id).await), (StatusCode::CONFLICT, ("sent".into(), Some("INV-1".into()), false)));
 }
 
 dual!(an_invoice_deleted_while_it_opens_is_refused_and_kept);
@@ -119,5 +119,5 @@ async fn an_invoice_deleted_while_it_opens_is_refused_and_kept(pool: Db) {
 
     let status = while_opening(&pool, &id, call(app, "DELETE", format!("/api/v1/tenants/{mine}/invoices/{id}"), Value::Null)).await;
 
-    assert_eq!((status, stored(&pool, &id).await), (StatusCode::CONFLICT, ("open".into(), Some("INV-1".into()), false)));
+    assert_eq!((status, stored(&pool, &id).await), (StatusCode::CONFLICT, ("sent".into(), Some("INV-1".into()), false)));
 }

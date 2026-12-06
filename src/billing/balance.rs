@@ -1,23 +1,25 @@
-//! The balance of an invoice follows its payments. Recording, changing or deleting a payment is one transaction that
+//! The balance of an invoice follows its payments, and a paid invoice is a receipt. Recording, changing or deleting a payment is one transaction that
 //! also refreshes the invoice it pays: `amount_paid` is the sum of `amount` less `refunded` over its processing and
-//! succeeded payments, and `balance_due` is the `total` less that. A payment never pays more than is owed.
+//! succeeded payments, and `balance_due` is the `total` less that; the stage is `receipt` while nothing is due and
+//! `invoice` again when a refund leaves something due. A payment never pays more than is owed.
 //! The invoice row is locked first, so payments made at the same time are checked one after the other.
 //! Stock follows too: while an invoice has a succeeded payment not refunded in full, its product lines are out of the
-//! tenant's stock (receivable) or in it (payable). Selling more than is held is a 409.
+//! tenant's stock (the tenant is the seller) or in it (the buyer). Selling more than is held is a 409.
 
 use crate::{Db, Tx};
 use uuid::Uuid;
 
 use super::draft::refuse_changes;
 use super::ids::{issue, Formats, Numbered};
-use super::invoice::{Invoice, InvoiceStatus};
+use super::invoice::{Invoice, InvoiceStatus, Stage};
 use super::invoice_line::InvoiceLine;
 use super::payment::Payment;
 use crate::auth::rest::{ApiError, ApiResult, Changes, Key};
+use crate::auth::audit;
 use crate::auth::crud;
 use crate::Table;
 
-/// A new payment for an open invoice (409 if it is not open, or if the payment is more than is owed): it takes its
+/// A new payment for a sent invoice (409 if it is not a sent invoice, or if the payment is more than is owed): it takes its
 /// number from the app's payment `Ids` (the scope is the payment's date), and the invoice is refreshed.
 pub async fn record(pool: &Db, formats: &Formats, payment: Payment) -> ApiResult<Payment> {
     (payment.number.is_none()).then_some(()).ok_or_else(|| bad("the number is made when the payment is recorded"))?;
@@ -73,14 +75,16 @@ fn bad(message: &str) -> ApiError {
     ApiError::BadRequest(message.into())
 }
 
-fn open(status: InvoiceStatus) -> ApiResult<()> {
-    (status == InvoiceStatus::Open).then_some(()).ok_or_else(|| ApiError::Conflict("the invoice is not open".into()))
+fn open((status, stage): (InvoiceStatus, Stage)) -> ApiResult<()> {
+    (status == InvoiceStatus::Sent && matches!(stage, Stage::Invoice | Stage::Receipt))
+        .then_some(())
+        .ok_or_else(|| ApiError::Conflict("only a sent invoice is paid".into()))
 }
 
-/// Locks the invoice row and tells its status; `None` when the tenant has no such invoice.
-async fn lock_invoice(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiResult<Option<InvoiceStatus>> {
-    let query = format!("SELECT status FROM {} WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE", Invoice::TABLE_NAME);
-    Ok(Db::query_scalar(&query).sqlite(query.replace(" FOR UPDATE", "")).bind(tenant_id).bind(invoice_id).fetch_optional(connection).await?)
+/// Locks the invoice row and tells its status and stage; `None` when the tenant has no such invoice.
+async fn lock_invoice(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiResult<Option<(InvoiceStatus, Stage)>> {
+    let query = format!("SELECT status, stage FROM {} WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE", Invoice::TABLE_NAME);
+    Ok(Db::query_as(&query).sqlite(query.replace(" FOR UPDATE", "")).bind(tenant_id).bind(invoice_id).fetch_optional(connection).await?)
 }
 
 /// The payment, after its open invoice is locked (always in this order, so changes at once cannot deadlock).
@@ -100,11 +104,13 @@ async fn finish(mut transaction: Tx, saved: Payment, before: bool) -> ApiResult<
     Ok(saved)
 }
 
-/// The invoice's `amount_paid` and `balance_due` from its payments, in the caller's transaction; a conflict when
+/// The invoice's `amount_paid`, `balance_due` and stage from its payments, in the caller's transaction; a conflict when
 /// the payments come to more than the invoice's total.
 async fn refresh(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiResult<Invoice> {
+    let before: Invoice = crud::get(&mut *connection, &Key { tenant_id, id: invoice_id }).await?;
     let query = format!(
-        "UPDATE {invoices} i SET amount_paid = p.paid, balance_due = i.total - p.paid, updated_at = now() \
+        "UPDATE {invoices} i SET amount_paid = p.paid, balance_due = i.total - p.paid, \
+         stage = CASE WHEN i.total - p.paid = 0 AND p.paid > 0 THEN 'receipt' ELSE 'invoice' END, updated_at = now() \
          FROM (SELECT COALESCE(SUM(amount - refunded), 0)::bigint AS paid FROM {payments} \
                WHERE tenant_id = $1 AND invoice_id = $2 AND deleted_at IS NULL AND status IN ('processing', 'succeeded')) p \
          WHERE i.tenant_id = $1 AND i.id = $2 RETURNING i.*",
@@ -112,7 +118,8 @@ async fn refresh(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiR
         payments = Payment::TABLE_NAME,
     );
     let sqlite = format!(
-        "UPDATE {invoices} AS i SET amount_paid = p.paid, balance_due = i.total - p.paid, updated_at = {now} \
+        "UPDATE {invoices} AS i SET amount_paid = p.paid, balance_due = i.total - p.paid, \
+         stage = CASE WHEN i.total - p.paid = 0 AND p.paid > 0 THEN 'receipt' ELSE 'invoice' END, updated_at = {now} \
          FROM (SELECT CAST(COALESCE(SUM(amount - refunded), 0) AS BIGINT) AS paid FROM {payments} \
                WHERE tenant_id = $1 AND invoice_id = $2 AND deleted_at IS NULL AND status IN ('processing', 'succeeded')) p \
          WHERE i.tenant_id = $1 AND i.id = $2 RETURNING *",
@@ -120,7 +127,8 @@ async fn refresh(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiR
         payments = Payment::TABLE_NAME,
         now = crate::sqlite_now!(),
     );
-    let invoice: Invoice = Db::query_as(&query).sqlite(sqlite).bind(tenant_id).bind(invoice_id).fetch_one(connection).await?;
+    let invoice: Invoice = Db::query_as(&query).sqlite(sqlite).bind(tenant_id).bind(invoice_id).fetch_one(&mut *connection).await?;
+    audit::record(connection, "UPDATE", None, Some(&before), Some(&invoice)).await?;
     (i64::from(invoice.balance_due) >= 0).then_some(invoice).ok_or_else(|| ApiError::Conflict("the payments would come to more than is owed".into()))
 }
 
@@ -135,7 +143,7 @@ async fn settled(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiR
 }
 
 /// Moves the invoice's product lines in or out of the tenant's stock when the payments settle or unsettle it:
-/// a receivable invoice takes them out, a payable one puts them in, and undoing does the opposite.
+/// the seller's stock gives them, the buyer's takes them in, and undoing does the opposite.
 async fn restock(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid, before: bool) -> ApiResult<()> {
     let after = settled(connection, tenant_id, invoice_id).await?;
     let direction: i32 = match (before, after) {
@@ -144,7 +152,7 @@ async fn restock(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid, before:
         _ => return Ok(()),
     };
     let query = format!(
-        "WITH sold AS (SELECT CASE kind WHEN 'payable' THEN $3 ELSE -$3 END AS sign FROM {invoices} WHERE tenant_id = $1 AND id = $2), \
+        "WITH sold AS (SELECT CASE WHEN buyer_kind = 'tenant' AND buyer_id = tenant_id THEN $3 ELSE -$3 END AS sign FROM {invoices} WHERE tenant_id = $1 AND id = $2), \
               used AS (SELECT product_id, SUM(quantity) AS quantity FROM {lines} \
                        WHERE tenant_id = $1 AND invoice_id = $2 AND product_id IS NOT NULL AND deleted_at IS NULL GROUP BY product_id) \
          INSERT INTO stocks (tenant_id, id, product_id, on_hand) SELECT $1, uuidv7(), product_id, quantity * sign FROM used, sold \
@@ -154,7 +162,7 @@ async fn restock(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid, before:
         lines = InvoiceLine::TABLE_NAME,
     );
     let sqlite = format!(
-        "WITH sold AS (SELECT CASE kind WHEN 'payable' THEN $3 ELSE -$3 END AS sign FROM {invoices} WHERE tenant_id = $1 AND id = $2), \
+        "WITH sold AS (SELECT CASE WHEN buyer_kind = 'tenant' AND buyer_id = tenant_id THEN $3 ELSE -$3 END AS sign FROM {invoices} WHERE tenant_id = $1 AND id = $2), \
               used AS (SELECT product_id, SUM(quantity) AS quantity FROM {lines} \
                        WHERE tenant_id = $1 AND invoice_id = $2 AND product_id IS NOT NULL AND deleted_at IS NULL GROUP BY product_id) \
          INSERT INTO stocks (tenant_id, product_id, on_hand) SELECT $1, product_id, quantity * sign FROM used, sold WHERE true \

@@ -19,7 +19,7 @@ use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, Li
 use crate::booking::value::Name;
 
 /// What is billed: a product, a service (with the appointment it was for), or neither for a free line.
-#[crate::entity(table = "billing_invoice_lines", keys = ["tenant_id", "id"], timestamps, soft_delete)]
+#[crate::entity(table = "billing_invoice_lines", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 #[validate(schema(function = "names_one_target"))]
 pub struct InvoiceLine {
@@ -34,7 +34,9 @@ pub struct InvoiceLine {
     #[schema(value_type = String, example = "Tooth cleaning")]
     pub description: Name,
     pub quantity: Quantity,
-    pub unit_price: Micros,
+    /// The price of one unit; left out only while the trade is an RFQ, for the seller to fill in.
+    #[serde(default)]
+    pub unit_price: Option<Micros>,
     #[serde(default)]
     pub discount: Percent,
     #[serde(default)]

@@ -437,9 +437,14 @@ CREATE TABLE IF NOT EXISTS billing_taxes (
 CREATE TABLE IF NOT EXISTS billing_invoices (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id BLOB NOT NULL,
-    party_id BLOB NOT NULL,
+    stage TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'invoice' CHECK (stage IN ('rfq', 'quote', 'order', 'invoice', 'receipt')),
+    status TEXT NOT NULL CHECK (status IN ('draft', 'sent', 'declined', 'expired', 'void')),
+    sent_by TEXT CHECK (sent_by IN ('buyer', 'seller')),
+    buyer_id BLOB NOT NULL,
+    buyer_kind TEXT NOT NULL CHECK (buyer_kind IN ('client', 'tenant')),
+    seller_id BLOB NOT NULL,
+    seller_kind TEXT NOT NULL CHECK (seller_kind IN ('client', 'tenant')),
     number TEXT,
-    status TEXT NOT NULL CHECK (status IN ('draft', 'open', 'void')),
     date TEXT NOT NULL,
     due_date TEXT NOT NULL,
     currency TEXT NOT NULL CHECK (length(currency) = 3),
@@ -454,16 +459,16 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     created_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
     updated_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
     deleted_at TEXT,
-    party_kind TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'tenant' CHECK (party_kind IN ('client', 'tenant')),
-    kind TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'receivable' CHECK (kind IN ('receivable', 'payable')),
     reference TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '',
     delivery_date TEXT,
     deliver_to TEXT,
     PRIMARY KEY (tenant_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE status = 'open' AND balance_due > 0 AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_party ON billing_invoices (tenant_id, party_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_invoices_reference ON billing_invoices (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
@@ -475,7 +480,7 @@ CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     appointment_id BLOB,
     description TEXT NOT NULL,
     quantity TEXT NOT NULL CHECK (CAST(quantity AS REAL) >= 0),
-    unit_price INTEGER NOT NULL,
+    unit_price INTEGER,
     discount TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '0' CHECK (CAST(discount AS REAL) BETWEEN 0 AND 100),
     tax_ids TEXT NOT NULL ON CONFLICT REPLACE DEFAULT '[]',
     sub_total INTEGER NOT NULL ON CONFLICT REPLACE DEFAULT 0,

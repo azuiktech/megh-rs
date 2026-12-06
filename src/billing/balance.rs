@@ -10,12 +10,12 @@ use crate::{Db, Tx};
 use uuid::Uuid;
 
 use super::draft::refuse_changes;
+use super::history;
 use super::ids::{issue, Formats, Numbered};
 use super::invoice::{Invoice, InvoiceStatus, Stage};
 use super::invoice_line::InvoiceLine;
 use super::payment::Payment;
 use crate::auth::rest::{ApiError, ApiResult, Changes, Key};
-use crate::auth::audit;
 use crate::auth::crud;
 use crate::Table;
 
@@ -107,7 +107,6 @@ async fn finish(mut transaction: Tx, saved: Payment, before: bool) -> ApiResult<
 /// The invoice's `amount_paid`, `balance_due` and stage from its payments, in the caller's transaction; a conflict when
 /// the payments come to more than the invoice's total.
 async fn refresh(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiResult<Invoice> {
-    let before: Invoice = crud::get(&mut *connection, &Key { tenant_id, id: invoice_id }).await?;
     let query = format!(
         "UPDATE {invoices} i SET amount_paid = p.paid, balance_due = i.total - p.paid, \
          stage = CASE WHEN i.total - p.paid = 0 AND p.paid > 0 THEN 'receipt' ELSE 'invoice' END, updated_at = now() \
@@ -128,7 +127,7 @@ async fn refresh(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid) -> ApiR
         now = crate::sqlite_now!(),
     );
     let invoice: Invoice = Db::query_as(&query).sqlite(sqlite).bind(tenant_id).bind(invoice_id).fetch_one(&mut *connection).await?;
-    audit::record(connection, "UPDATE", None, Some(&before), Some(&invoice)).await?;
+    history::invoice(connection, tenant_id, invoice_id).await?;
     (i64::from(invoice.balance_due) >= 0).then_some(invoice).ok_or_else(|| ApiError::Conflict("the payments would come to more than is owed".into()))
 }
 

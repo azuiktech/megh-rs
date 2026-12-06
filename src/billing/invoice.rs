@@ -1,6 +1,6 @@
 //! Invoice: one trade between a buyer and a seller, from the request for a quotation to the receipt. Its `stage`
-//! moves forward (`rfq`, `quote`, `order`, `invoice`, `receipt`) while its id and number stay; every change is kept
-//! in the audit log against its id. A draft is edited by the side whose move it is; `:send` gives it its number on
+//! moves forward (`rfq`, `quote`, `order`, `invoice`, `receipt`) while its id and number stay; every state it has
+//! been in is kept in its history (`billing::history`). A draft is edited by the side whose move it is; `:send` gives it its number on
 //! the first send and fixes its totals, and the other side answers with `:revise`, `:accept` or `:decline`. Whether
 //! it is paid or overdue follows from `amount_paid`, `balance_due` and `due_date`.
 
@@ -17,6 +17,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::draft::{ensure_draft, refuse_changes, Document, Lock};
+use super::history;
 use super::ids::Formats;
 use super::lifecycle;
 use super::value::{Currency, Micros};
@@ -92,7 +93,7 @@ pub enum PartyKind {
     Tenant,
 }
 
-#[crate::entity(table = "billing_invoices", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]
+#[crate::entity(table = "billing_invoices", keys = ["tenant_id", "id"], timestamps, soft_delete)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 pub struct Invoice {
     /// The owner: the tenant that raised the trade, its buyer or its seller.
@@ -305,8 +306,12 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
 )]
 async fn create(State(ctx): State<AppContext>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
     check(&data)?;
-    ensure_party(&ctx.pool, &data).await?;
-    crud::create(&ctx.pool, data, None).await
+    let mut transaction = ctx.pool.begin().await?;
+    ensure_party(&mut transaction, &data).await?;
+    let created = crud::create(&mut transaction, data, None).await?;
+    history::invoice(&mut transaction, created.tenant_id, created.id).await?;
+    transaction.commit().await?;
+    Ok(created)
 }
 
 #[utoipa::path(
@@ -325,6 +330,7 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<Invoice>) -> 
     kept.then_some(()).ok_or_else(|| ApiError::BadRequest("only a verb changes the status, stage, sent_by or number".into()))?;
     ensure_party(&mut transaction, &body).await?;
     let replaced = crud::replace(&mut transaction, body, None).await?;
+    history::invoice(&mut transaction, replaced.tenant_id, replaced.id).await?;
     transaction.commit().await?;
     Ok(replaced)
 }
@@ -342,7 +348,8 @@ async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> Ap
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, body.key.tenant_id, body.key.id, Lock::Update).await?;
     refuse_changes(&body, &["status", "stage", "sent_by", "number", "buyer_id", "buyer_kind", "seller_id", "seller_kind"])?;
-    let patched = crud::patch(&mut transaction, body, None).await?;
+    let patched: Invoice = crud::patch(&mut transaction, body, None).await?;
+    history::invoice(&mut transaction, patched.tenant_id, patched.id).await?;
     transaction.commit().await?;
     Ok(patched)
 }
@@ -358,6 +365,8 @@ async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiRes
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, key.tenant_id, key.id, Lock::Update).await?;
     let deleted = crud::delete(&mut transaction, &key, None).await?;
+    history::invoice(&mut transaction, key.tenant_id, key.id).await?;
+    history::lines_of(&mut transaction, key.tenant_id, key.id, true).await?;
     transaction.commit().await?;
     Ok(deleted)
 }

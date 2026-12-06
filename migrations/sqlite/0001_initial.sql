@@ -495,6 +495,71 @@ CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     CHECK ((product_id IS NOT NULL) + (service_id IS NOT NULL) <= 1)
 );
 CREATE INDEX IF NOT EXISTS billing_invoice_lines_invoice ON billing_invoice_lines (tenant_id, invoice_id, position) WHERE deleted_at IS NULL;
+-- The history of trades and their lines: every state each has been in, with the same columns and a history_id of its
+-- own (a UUID v7, so in the order written). A ledger: rows are added by the changes themselves and never changed or
+-- deleted, and nothing references the trade, so the history outlives it.
+CREATE TABLE IF NOT EXISTS billing_invoice_history (
+    history_id BLOB NOT NULL,
+    tenant_id BLOB NOT NULL,
+    id BLOB NOT NULL,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL,
+    sent_by TEXT,
+    buyer_id BLOB NOT NULL,
+    buyer_kind TEXT NOT NULL,
+    seller_id BLOB NOT NULL,
+    seller_kind TEXT NOT NULL,
+    number TEXT,
+    date TEXT NOT NULL,
+    due_date TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    bill_to TEXT,
+    comments TEXT NOT NULL,
+    sub_total INTEGER NOT NULL,
+    tax_total INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    amount_paid INTEGER NOT NULL,
+    balance_due INTEGER NOT NULL,
+    attributes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    reference TEXT NOT NULL,
+    delivery_date TEXT,
+    deliver_to TEXT,
+    PRIMARY KEY (tenant_id, history_id)
+);
+CREATE INDEX IF NOT EXISTS billing_invoice_history_trade ON billing_invoice_history (tenant_id, id, history_id);
+CREATE TABLE IF NOT EXISTS billing_invoice_line_history (
+    history_id BLOB NOT NULL,
+    tenant_id BLOB NOT NULL,
+    id BLOB NOT NULL,
+    invoice_id BLOB NOT NULL,
+    position INTEGER NOT NULL,
+    product_id BLOB,
+    service_id BLOB,
+    appointment_id BLOB,
+    description TEXT NOT NULL,
+    quantity TEXT NOT NULL,
+    unit_price INTEGER,
+    discount TEXT NOT NULL,
+    tax_ids TEXT NOT NULL,
+    sub_total INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    deleted_at TEXT,
+    PRIMARY KEY (tenant_id, history_id)
+);
+CREATE INDEX IF NOT EXISTS billing_invoice_line_history_trade ON billing_invoice_line_history (tenant_id, invoice_id, history_id);
+CREATE TRIGGER IF NOT EXISTS billing_invoice_history_unchanged BEFORE UPDATE ON billing_invoice_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_invoice_history_kept BEFORE DELETE ON billing_invoice_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_invoice_line_history_unchanged BEFORE UPDATE ON billing_invoice_line_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_line_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_invoice_line_history_kept BEFORE DELETE ON billing_invoice_line_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_line_history is not changed'); END;
 
 CREATE TABLE IF NOT EXISTS billing_payments (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,

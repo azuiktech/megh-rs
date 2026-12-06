@@ -8,13 +8,13 @@ use std::collections::HashMap;
 use crate::{Array, Db, Tx};
 use uuid::Uuid;
 
+use super::history;
 use super::ids::{issue, Formats, Numbered};
 use super::invoice::{Invoice, InvoiceStatus, PartyKind, Side, Stage, Verb};
 use super::invoice_line::{InvoiceLine};
 use super::tax::Tax;
 use super::totals::{self, Amounts, TotalsError};
 use super::value::{Micros, Percent};
-use crate::auth::audit;
 use crate::auth::rest::{ApiError, ApiResult, Key};
 use crate::Table;
 
@@ -35,7 +35,8 @@ pub async fn send(pool: &Db, formats: &Formats, key: &Key) -> ApiResult<Invoice>
         None => issue(&mut transaction, key.tenant_id, Numbered::Invoice, invoice.date, formats.invoice.as_ref()).await?,
     };
     let sent = store_sent(&mut transaction, key, side, number.as_ref(), totals::invoice(&amounts).map_err(bad_total)?).await?;
-    audit::record(&mut transaction, "UPDATE", None, Some(&invoice), Some(&sent)).await?;
+    history::lines_of(&mut transaction, key.tenant_id, key.id, false).await?;
+    history::invoice(&mut transaction, key.tenant_id, key.id).await?;
     transaction.commit().await?;
     Ok(sent)
 }
@@ -75,7 +76,7 @@ pub async fn answer(pool: &Db, key: &Key, verb: Verb) -> ApiResult<Invoice> {
         .bind(sent_by)
         .fetch_one(&mut transaction)
         .await?;
-    audit::record(&mut transaction, "UPDATE", None, Some(&invoice), Some(&answered)).await?;
+    history::invoice(&mut transaction, key.tenant_id, key.id).await?;
     transaction.commit().await?;
     Ok(answered)
 }
@@ -89,7 +90,7 @@ pub async fn void(pool: &Db, key: &Key) -> ApiResult<Invoice> {
         .ok_or_else(|| conflict("only a sent trade nothing was paid on is voided"))?;
     let query = format!("UPDATE {} SET status = 'void', updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *", Invoice::TABLE_NAME);
     let voided: Invoice = Db::query_as(&query).sqlite(query.replace("now()", crate::sqlite_now!())).bind(key.tenant_id).bind(key.id).fetch_one(&mut transaction).await?;
-    audit::record(&mut transaction, "UPDATE", None, Some(&invoice), Some(&voided)).await?;
+    history::invoice(&mut transaction, key.tenant_id, key.id).await?;
     transaction.commit().await?;
     Ok(voided)
 }
@@ -115,10 +116,10 @@ async fn expire_others(connection: &mut Tx, invoice: &Invoice) -> ApiResult<()> 
         .bind(invoice.buyer_kind)
         .fetch_all(&mut *connection)
         .await?;
-    let expire = format!("UPDATE {} SET status = 'expired', updated_at = now() WHERE tenant_id = $1 AND id = $2 RETURNING *", Invoice::TABLE_NAME);
+    let expire = format!("UPDATE {} SET status = 'expired', updated_at = now() WHERE tenant_id = $1 AND id = $2", Invoice::TABLE_NAME);
     for other in others {
-        let expired: Invoice = Db::query_as(&expire).sqlite(expire.replace("now()", crate::sqlite_now!())).bind(other.tenant_id).bind(other.id).fetch_one(&mut *connection).await?;
-        audit::record(connection, "UPDATE", None, Some(&other), Some(&expired)).await?;
+        Db::query(&expire).sqlite(expire.replace("now()", crate::sqlite_now!())).bind(other.tenant_id).bind(other.id).execute(&mut *connection).await?;
+        history::invoice(connection, other.tenant_id, other.id).await?;
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! docs/TPD-billing.md section 8: one trade from the RFQ to the receipt. Its stage moves forward while its id and
 //! number stay; each send is answered by the other side with `:revise`, `:accept` or `:decline`; the owner moves for
 //! itself and for a client party, not for another tenant; accepting a quote expires the buyer's other quotes with the
-//! same reference; a paid invoice is a receipt; every change is in the audit log against the trade's id.
+//! same reference; a paid invoice is a receipt; every state of the trade and its lines is in their read-only history.
 
 #[macro_use]
 mod common;
@@ -36,7 +36,7 @@ async fn client(pool: &Db, tenant: Uuid, name: &str) -> Uuid {
 fn app(pool: Db, tenant: Uuid) -> Router {
     let formats = Formats::new(Numbering::new("T", "-", Middle::None, 4).unwrap(), Numbering::new("PAY", "-", Middle::None, 4).unwrap());
     let (api, _) = megh::billing::router().split_for_parts();
-    let grants = [format!("tenants:read:{tenant}"), "invoices:*".into(), "invoiceLines:*".into(), "payments:*".into()];
+    let grants = [format!("tenants:read:{tenant}"), "invoices:*".into(), "invoiceLines:*".into(), "payments:*".into(), "invoiceHistory:*".into(), "invoiceLineHistory:*".into()];
     Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
         .layer(Extension(grants.iter().map(Grant::new).collect::<Vec<_>>()))
@@ -143,12 +143,49 @@ async fn a_trade_goes_from_rfq_to_receipt_with_one_number(pool: Db) {
     assert_eq!(call(&app, "PATCH", &uri, json!({"refunded": 40_000_000})).await.0, StatusCode::OK);
     assert_eq!(get(&app, mine, id).await["stage"], "invoice", "a refund leaves something due again");
 
-    let history: i64 = Db::query_scalar("SELECT count(*) FROM audit_entries WHERE table_name = 'billing_invoices' AND record_id = $1")
-        .bind(id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(history >= 12, "every change, the verbs and payments included, is in the audit log against its id: {history}");
+    let all = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceHistory?filter=id%20%3D%20%22{id}%22&page_size=100"), Value::Null).await.1;
+    let states: Vec<(Value, Value, Value)> = all["items"].as_array().unwrap().iter().map(state).collect();
+    assert_eq!(states.first(), Some(&(json!("rfq"), json!("draft"), Value::Null)), "the history starts with the RFQ as created");
+    assert_eq!(states.last(), Some(&(json!("invoice"), json!("sent"), json!("seller"))), "and ends with the trade as it is now");
+    assert_eq!(states.len(), 12, "create, 9 moves, 2 balance refreshes: {states:?}");
+    let quotes = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceHistory?filter=id%20%3D%20%22{id}%22%20AND%20stage%20%3D%20%22quote%22%20AND%20status%20%3D%20%22sent%22"), Value::Null).await.1;
+    let offers: Vec<Value> = quotes["items"].as_array().unwrap().iter().map(|row| row["total"].clone()).collect();
+    assert_eq!(offers, [json!(120_000_000), json!(100_000_000)], "the quote and the counter-offer, as sent");
+    let lines = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceLineHistory?filter=invoice_id%20%3D%20%22{id}%22&page_size=100"), Value::Null).await.1;
+    let prices: Vec<Value> = lines["items"].as_array().unwrap().iter().map(|row| row["unit_price"].clone()).collect();
+    assert_eq!(prices.first(), Some(&Value::Null), "the RFQ line had no price");
+    assert!(prices.contains(&json!(12_000_000)) && prices.contains(&json!(10_000_000)), "each price the line had: {prices:?}");
+
+    let first = &all["items"][0];
+    let one = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceHistory/{}", first["history_id"].as_str().unwrap()), Value::Null).await;
+    assert_eq!((one.0, &one.1), (StatusCode::OK, first));
+}
+
+dual!(the_history_is_a_ledger_nobody_writes);
+async fn the_history_is_a_ledger_nobody_writes(pool: Db) {
+    let mine = tenant(&pool, "Salon").await;
+    let wholesaler = client(&pool, mine, "Colour Wholesale").await;
+    let app = app(pool.clone(), mine);
+    let id = rfq(&app, mine, "client", wholesaler, "").await;
+    let page = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceHistory"), Value::Null).await.1;
+    let row = page["items"][0].clone();
+    let item = format!("/api/v1/tenants/{mine}/invoiceHistory/{}", row["history_id"].as_str().unwrap());
+    for (method, uri, body) in [("POST", format!("/api/v1/tenants/{mine}/invoiceHistory"), row.clone()), ("PUT", item.clone(), row.clone()), ("PATCH", item.clone(), json!({"comments": "x"})), ("DELETE", item.clone(), Value::Null)] {
+        assert_eq!(call(&app, method, &uri, body).await.0, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+    }
+    for sql in ["UPDATE billing_invoice_history SET comments = 'x'", "DELETE FROM billing_invoice_history", "UPDATE billing_invoice_line_history SET description = 'x'", "DELETE FROM billing_invoice_line_history"] {
+        assert!(Db::query(sql).execute(&pool).await.is_err(), "the database refuses: {sql}");
+    }
+
+    let other = tenant(&pool, "Other").await;
+    let theirs = call(&app, "GET", &format!("/api/v1/tenants/{other}/invoiceHistory"), Value::Null).await;
+    assert_ne!(theirs.0, StatusCode::OK, "another tenant's history is not read without its grants");
+    assert_eq!(call(&app, "DELETE", &format!("/api/v1/tenants/{mine}/invoices/{id}"), Value::Null).await.0, StatusCode::OK);
+    let after = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceHistory?filter=id%20%3D%20%22{id}%22"), Value::Null).await.1;
+    let rows = after["items"].as_array().unwrap();
+    assert!(rows.last().unwrap()["deleted_at"].is_string(), "the deleted trade's last state is kept: {after}");
+    let lines = call(&app, "GET", &format!("/api/v1/tenants/{mine}/invoiceLineHistory?filter=invoice_id%20%3D%20%22{id}%22"), Value::Null).await.1;
+    assert!(lines["items"].as_array().unwrap().last().unwrap()["deleted_at"].is_string(), "and its lines': {lines}");
 }
 
 dual!(only_a_sent_trade_is_answered_and_a_declined_one_ends);

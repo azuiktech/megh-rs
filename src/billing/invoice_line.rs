@@ -12,6 +12,7 @@ use crate::Array;
 use validator::{Validate, ValidationError};
 
 use super::draft::{ensure_draft, ensure_line_draft, refuse_changes, Line, Lock};
+use super::history;
 use super::invoice::Invoice;
 use super::value::{Micros, Percent, Quantity};
 use crate::auth::crud;
@@ -19,7 +20,7 @@ use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, Li
 use crate::booking::value::Name;
 
 /// What is billed: a product, a service (with the appointment it was for), or neither for a free line.
-#[crate::entity(table = "billing_invoice_lines", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]
+#[crate::entity(table = "billing_invoice_lines", keys = ["tenant_id", "id"], timestamps, soft_delete)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 #[validate(schema(function = "names_one_target"))]
 pub struct InvoiceLine {
@@ -112,6 +113,7 @@ async fn create(State(ctx): State<AppContext>, Input(data): Input<InvoiceLine>) 
     let mut transaction = ctx.pool.begin().await?;
     in_draft_invoice(&mut transaction, &data).await?;
     let created = crud::create(&mut transaction, data, None).await?;
+    history::line(&mut transaction, created.tenant_id, created.id).await?;
     transaction.commit().await?;
     Ok(created)
 }
@@ -132,6 +134,7 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<InvoiceLine>)
         .then_some(())
         .ok_or_else(|| ApiError::BadRequest("invoice_id cannot be changed".into()))?;
     let replaced = crud::replace(&mut transaction, body, None).await?;
+    history::line(&mut transaction, replaced.tenant_id, replaced.id).await?;
     transaction.commit().await?;
     Ok(replaced)
 }
@@ -149,7 +152,8 @@ async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> Ap
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<InvoiceLine>(&mut transaction, body.key.tenant_id, body.key.id).await?;
     refuse_changes(&body, &["invoice_id"])?;
-    let patched = crud::patch(&mut transaction, body, None).await?;
+    let patched: InvoiceLine = crud::patch(&mut transaction, body, None).await?;
+    history::line(&mut transaction, patched.tenant_id, patched.id).await?;
     transaction.commit().await?;
     Ok(patched)
 }
@@ -165,6 +169,7 @@ async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiRes
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<InvoiceLine>(&mut transaction, key.tenant_id, key.id).await?;
     let deleted = crud::delete(&mut transaction, &key, None).await?;
+    history::line(&mut transaction, key.tenant_id, key.id).await?;
     transaction.commit().await?;
     Ok(deleted)
 }

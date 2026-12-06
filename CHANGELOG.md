@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-12-06
+- Trades from RFQ to receipt: one `Invoice` with one id and one number moves through `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`) between `buyer_*` and `seller_*` (a client or a tenant), with `sent_by` and statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept), `:revise`, `:accept`, `:decline`, `:void`; accepting a quote expires the buyer's other quotes with the same `reference`; unpriced lines on an RFQ; a paid invoice becomes a receipt. Every state of a trade and its lines is kept in the read-only ledgers `billing_invoice_history` and `billing_invoice_line_history` (same columns plus a UUID v7 `history_id`; triggers refuse updates and deletes), read through `GET /tenants/{t}/invoiceHistory` and `/invoiceLineHistory` with AIP-160 filters. Breaking: `kind`, `party_id`, `party_kind` and the `open` status are removed (PR #348)
+
 ## 2026-12-04
 - A guest's token is a bearer token, not a cookie. `POST /tenants/{t}/guests` answers `{ client_id, token, expires_in }` and sets no cookie; it keeps the client of a bearer token signed by megh that expired less than a year ago, else of the session, else mints one. `Chat` (`ui/sdk`) takes `token` and sends `Authorization: Bearer` on messages and the stream (read with `eventsource` over fetch, since `EventSource` sends no header); `<megh-chat>` keeps the token in `localStorage` (`megh-guest:{tenant}`) and sends it on uploads. Without a token both work as before. Breaking: the guest route no longer sets the `jwt_token` cookie (PR #346, issue #345)
 

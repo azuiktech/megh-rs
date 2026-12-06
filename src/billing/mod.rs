@@ -13,6 +13,7 @@ use crate::JsonText;
 pub mod value;
 pub mod balance;
 pub mod draft;
+pub mod history;
 pub mod ids;
 pub mod lifecycle;
 pub mod invoice;
@@ -34,9 +35,11 @@ mod api {
         info(title = "megh billing", description = "Taxes, invoices and payments."),
         tags(
             (name = "taxes", description = "Percentage taxes a line can carry."),
-            (name = "invoices", description = "A request for payment: `receivable` from its party (a client of the tenant or a tenant) or `payable` to it (a bill; a PO while a draft). Created as a draft and changed only while a draft."),
-            (name = "invoiceLines", description = "The products and services billed on an invoice, with quantity, unit price, discount and taxes. Changed only while the invoice is a draft."),
-            (name = "payments", description = "Money received for an open invoice, by cash, cheque, card or bank transfer; a refund is the `refunded` part of the payment."),
+            (name = "invoices", description = "A trade between a buyer and a seller, one of them the tenant, from the RFQ to the receipt: its `stage` moves `rfq`, `quote`, `order`, `invoice`, `receipt` while its id and number stay. A draft is changed by the side whose move it is; `:send` sends it and the other side answers with `:revise`, `:accept` or `:decline`."),
+            (name = "invoiceLines", description = "The products and services of a trade, with quantity, unit price (none on an RFQ), discount and taxes. Changed only while the trade is a draft."),
+            (name = "invoiceHistory", description = "Every state of every trade, oldest first: the trade's columns as they stood and a `history_id`. Read only; filter by `id`, `stage`, `status`, `updated_at` and any other field."),
+            (name = "invoiceLineHistory", description = "Every state of every trade line, oldest first, the same way. Read only."),
+            (name = "payments", description = "Money received for a sent invoice, by cash, cheque, card or bank transfer; a refund is the `refunded` part of the payment."),
         ),
         modifiers(&SignedIn),
         security(("session" = []), ("bearer" = [])),
@@ -53,6 +56,7 @@ mod api {
         let mut router = OpenApiRouter::with_openapi(Billing::openapi())
             .merge(super::invoice::routes())
             .merge(super::invoice_line::routes())
+            .merge(super::history::routes())
             .merge(super::payment::routes())
             .merge(super::tax::routes());
         Granted.modify(router.get_openapi_mut());

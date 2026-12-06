@@ -20,10 +20,10 @@ async fn tenant(pool: &Db, name: &str) -> Uuid {
     Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap()
 }
 
-/// An invoice of 500.00 written straight to the table, as `:open` will leave it.
+/// An invoice of 500.00 written straight to the table, as `:send` leaves it.
 async fn invoice(pool: &Db, tenant: Uuid, status: &str) -> Uuid {
     let customer = tenant_of_customer(pool).await;
-    Db::query_scalar("INSERT INTO billing_invoices (tenant_id, id, party_id, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $3, $4, '2026-10-22', '2026-11-21', 'USD', 500000000, 500000000) RETURNING id")
+    Db::query_scalar("INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $1, 'tenant', $3, 'tenant', CASE WHEN $4 = 'draft' THEN NULL ELSE 'seller' END, $4, '2026-10-22', '2026-11-21', 'USD', 500000000, 500000000) RETURNING id")
         .bind(tenant)
         .bind(Uuid::now_v7())
         .bind(customer)
@@ -85,7 +85,7 @@ async fn a_payment_is_for_an_open_invoice_of_the_tenant(pool: Db) {
     let (mine, other) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await);
     let app = app(pool.clone(), &[grants(mine), grants(other)].concat());
     let payments = format!("/api/v1/tenants/{mine}/payments");
-    let owed = invoice(&pool, mine, "open").await;
+    let owed = invoice(&pool, mine, "sent").await;
 
     let (status, created) = call(&app, "POST", &payments, with(payment(owed), json!({"tenant_id": other}))).await;
     assert_eq!(status, StatusCode::OK, "{created}");
@@ -95,7 +95,7 @@ async fn a_payment_is_for_an_open_invoice_of_the_tenant(pool: Db) {
         assert_eq!(call(&app, "POST", &payments, payment(invoice(&pool, mine, status).await)).await.0, StatusCode::CONFLICT, "an invoice that is {status}");
     }
     let wrong = [
-        ("another tenant's invoice", payment(invoice(&pool, other, "open").await)),
+        ("another tenant's invoice", payment(invoice(&pool, other, "sent").await)),
         ("no invoice", payment(Uuid::now_v7())),
         ("a zero amount", with(payment(owed), json!({"amount": 0}))),
         ("a negative amount", with(payment(owed), json!({"amount": -5}))),
@@ -117,7 +117,7 @@ dual!(a_payment_is_read_replaced_patched_and_deleted);
 async fn a_payment_is_read_replaced_patched_and_deleted(pool: Db) {
     let (mine, other) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await);
     let (mine_app, other_app) = (app(pool.clone(), &grants(mine)), app(pool.clone(), &grants(other)));
-    let (owed, second) = (invoice(&pool, mine, "open").await, invoice(&pool, mine, "open").await);
+    let (owed, second) = (invoice(&pool, mine, "sent").await, invoice(&pool, mine, "sent").await);
     let (_, created) = call(&mine_app, "POST", &format!("/api/v1/tenants/{mine}/payments"), payment(owed)).await;
     let id = created["id"].as_str().unwrap().to_string();
     let item = format!("/api/v1/tenants/{mine}/payments/{id}");

@@ -1,7 +1,8 @@
-//! Invoice: a request for payment, receivable (the tenant bills its party) or payable (a bill to the tenant; a PO
-//! while a draft). The party is a client of the tenant or a tenant. A draft is edited freely; `:open` gives it its
-//! number and fixes its totals, and an open invoice is not changed. Whether it is paid or overdue follows from
-//! `amount_paid`, `balance_due` and `due_date`.
+//! Invoice: one trade between a buyer and a seller, from the request for a quotation to the receipt. Its `stage`
+//! moves forward (`rfq`, `quote`, `order`, `invoice`, `receipt`) while its id and number stay; every state it has
+//! been in is kept in its history (`billing::history`). A draft is edited by the side whose move it is; `:send` gives it its number on
+//! the first send and fixes its totals, and the other side answers with `:revise`, `:accept` or `:decline`. Whether
+//! it is paid or overdue follows from `amount_paid`, `balance_due` and `due_date`.
 
 use axum::extract::State;
 use axum::routing::post;
@@ -15,7 +16,8 @@ use crate::{Db, On};
 use uuid::Uuid;
 use validator::Validate;
 
-use super::draft::{ensure_draft, refuse_changes, Lock};
+use super::draft::{ensure_draft, refuse_changes, Document, Lock};
+use super::history;
 use super::ids::Formats;
 use super::lifecycle;
 use super::value::{Currency, Micros};
@@ -23,27 +25,66 @@ use crate::auth::crud;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 use crate::booking::value::{Address, Attributes, Name};
 
-/// HubSpot's `hs_invoice_status` without `paid`, which follows from the amounts.
+/// What the trade is called now. The stage moves forward only; a paid invoice becomes a receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    Rfq,
+    Quote,
+    Order,
+    #[default]
+    Invoice,
+    Receipt,
+}
+
+impl Stage {
+    /// The stage an accepted trade moves to, and the side that writes it; `None` for an invoice or a receipt,
+    /// which are paid, not accepted.
+    pub fn next(self) -> Option<(Stage, Side)> {
+        match self {
+            Stage::Rfq => Some((Stage::Quote, Side::Seller)),
+            Stage::Quote => Some((Stage::Order, Side::Buyer)),
+            Stage::Order => Some((Stage::Invoice, Side::Seller)),
+            Stage::Invoice | Stage::Receipt => None,
+        }
+    }
+}
+
+/// The two sides of a trade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Buyer,
+    Seller,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Buyer => Side::Seller,
+            Side::Seller => Side::Buyer,
+        }
+    }
+}
+
+/// Where the trade stands inside its stage. `paid` follows from the amounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum InvoiceStatus {
+    /// Being written by the side whose move it is; editable.
     Draft,
-    Open,
+    /// Sent by `sent_by` and frozen; the other side answers.
+    Sent,
+    Declined,
+    /// Another supplier's quote for the same `reference` was accepted.
+    Expired,
     Void,
 }
 
-/// Which way the money goes: to the tenant (receivable) or from it (payable, Xero's `ACCPAY`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, sqlx::Type, ToSchema)]
-#[sqlx(type_name = "text", rename_all = "snake_case")]
-#[serde(rename_all = "snake_case")]
-pub enum InvoiceKind {
-    #[default]
-    Receivable,
-    Payable,
-}
-
-/// What `party_id` names.
+/// What a party's id names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -55,28 +96,34 @@ pub enum PartyKind {
 #[crate::entity(table = "billing_invoices", keys = ["tenant_id", "id"], timestamps, soft_delete)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 pub struct Invoice {
+    /// The owner: the tenant that raised the trade, its buyer or its seller.
     pub tenant_id: Uuid,
     #[serde(default = "Uuid::now_v7")]
     pub id: Uuid,
     #[serde(default)]
-    pub kind: InvoiceKind,
-    /// The other party: the customer of a receivable invoice, the supplier of a payable one.
-    pub party_id: Uuid,
-    pub party_kind: PartyKind,
-    /// Made by the app's `Ids` when the invoice is opened.
+    pub stage: Stage,
+    pub status: InvoiceStatus,
+    /// Who sent it last; the other side moves next. `None` until the first send.
+    #[serde(default)]
+    pub sent_by: Option<Side>,
+    pub buyer_id: Uuid,
+    pub buyer_kind: PartyKind,
+    pub seller_id: Uuid,
+    pub seller_kind: PartyKind,
+    /// Made by the app's `Ids` on the first send, and kept from the RFQ to the receipt.
     #[schema(value_type = Option<String>)]
     pub number: Option<Name>,
-    pub status: InvoiceStatus,
     pub date: NaiveDate,
+    /// When payment is due; before the invoice stage, how long the trade's offer stands.
     pub due_date: NaiveDate,
     pub currency: Currency,
-    /// The customer's address, copied when the invoice is opened.
+    /// The buyer's address.
     #[serde(default)]
     #[sqlx(json(nullable))]
     pub bill_to: Option<Address>,
     #[serde(default)]
     pub comments: String,
-    /// The PO number, or the supplier's own number of a bill.
+    /// The buyer's reference: an RFQ sent to several suppliers is one trade per supplier with the same reference.
     #[serde(default)]
     pub reference: String,
     #[serde(default)]
@@ -84,7 +131,7 @@ pub struct Invoice {
     #[serde(default)]
     #[sqlx(json(nullable))]
     pub deliver_to: Option<Address>,
-    /// Worked out from the lines and fixed when the invoice is opened (HubSpot stores the same amounts).
+    /// Worked out from the lines and fixed on each send (HubSpot stores the same amounts).
     #[serde(default)]
     pub sub_total: Micros,
     #[serde(default)]
@@ -101,33 +148,81 @@ pub struct Invoice {
     pub attributes: Attributes,
 }
 
-/// What a new or replaced invoice must be: a draft, and without a number, which `:open` gives it.
-fn check(invoice: &Invoice) -> ApiResult<()> {
-    (invoice.status == InvoiceStatus::Draft)
-        .then_some(())
-        .ok_or_else(|| ApiError::BadRequest("an invoice is a draft until it is opened".into()))?;
-    invoice.number.is_none().then_some(()).ok_or_else(|| ApiError::BadRequest("the number is made when the invoice is opened".into()))
+impl Invoice {
+    /// The owner's side: the party that is the tenant itself.
+    pub fn owner_side(&self) -> Side {
+        if self.buyer_kind == PartyKind::Tenant && self.buyer_id == self.tenant_id { Side::Buyer } else { Side::Seller }
+    }
+
+    /// The side whose move it is: the side that did not send it last, or the owner before the first send.
+    pub fn mover(&self) -> Side {
+        self.sent_by.map(Side::other).unwrap_or_else(|| self.owner_side())
+    }
+
+    /// The party on `side`.
+    pub fn party(&self, side: Side) -> (Uuid, PartyKind) {
+        match side {
+            Side::Buyer => (self.buyer_id, self.buyer_kind),
+            Side::Seller => (self.seller_id, self.seller_kind),
+        }
+    }
 }
 
-/// The party must be a client of the tenant or a tenant (400 otherwise).
+impl Document for Invoice {
+    /// The move is the other party's, and the other party is a tenant, who writes for itself.
+    fn held(p: &str) -> String {
+        let owner = format!("(CASE WHEN {p}buyer_kind = 'tenant' AND {p}buyer_id = {p}tenant_id THEN 'buyer' ELSE 'seller' END)");
+        format!(
+            "(COALESCE(CASE {p}sent_by WHEN 'buyer' THEN 'seller' WHEN 'seller' THEN 'buyer' END, {owner}) <> {owner} \
+             AND (CASE {owner} WHEN 'buyer' THEN {p}seller_kind ELSE {p}buyer_kind END) = 'tenant')"
+        )
+    }
+}
+
+/// What a new trade must be: a draft never sent, so without a number, and not yet a receipt.
+fn check(invoice: &Invoice) -> ApiResult<()> {
+    let bad = |message: &str| Err(ApiError::BadRequest(message.into()));
+    match invoice {
+        Invoice { status, .. } if *status != InvoiceStatus::Draft => bad("a trade is a draft until it is sent"),
+        Invoice { number: Some(_), .. } => bad("the number is made when the trade is first sent"),
+        Invoice { sent_by: Some(_), .. } => bad("sent_by is set when the trade is sent"),
+        Invoice { stage: Stage::Receipt, .. } => bad("a trade becomes a receipt when it is paid"),
+        _ => Ok(()),
+    }
+}
+
+/// The tenant must be the buyer or the seller, not both; the other party must be a client of the tenant or another
+/// tenant (400 otherwise).
 async fn ensure_party(db: impl Into<On<'_>>, invoice: &Invoice) -> ApiResult<()> {
+    let own = |id: Uuid, kind: PartyKind| kind == PartyKind::Tenant && id == invoice.tenant_id;
+    let (other_id, other_kind) = match (own(invoice.buyer_id, invoice.buyer_kind), own(invoice.seller_id, invoice.seller_kind)) {
+        (true, false) => (invoice.seller_id, invoice.seller_kind),
+        (false, true) => (invoice.buyer_id, invoice.buyer_kind),
+        _ => return Err(ApiError::BadRequest("the tenant is either the buyer or the seller".into())),
+    };
     let query = "SELECT CASE WHEN $3 = 'client' \
                  THEN EXISTS (SELECT 1 FROM clients WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL) \
                  ELSE EXISTS (SELECT 1 FROM tenants WHERE id = $2) END";
     let found: bool = Db::query_scalar(query)
         .bind(invoice.tenant_id)
-        .bind(invoice.party_id)
-        .bind(invoice.party_kind)
+        .bind(other_id)
+        .bind(other_kind)
         .fetch_one(db)
         .await?;
-    found.then_some(()).ok_or_else(|| ApiError::BadRequest("party_id is not a client of the tenant or a tenant".into()))
+    found.then_some(()).ok_or_else(|| ApiError::BadRequest("the other party is not a client of the tenant or a tenant".into()))
 }
 
-/// The custom methods; the path segment is `:open` or `:void`.
-#[derive(Debug, Clone, Copy, Deserialize)]
+/// The custom methods: `:send` (or `:open`) a draft; `:revise`, `:accept` or `:decline` a sent trade; `:void` it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Verb {
-    #[serde(rename = ":open")]
-    Open,
+    #[serde(rename = ":send", alias = ":open")]
+    Send,
+    #[serde(rename = ":revise")]
+    Revise,
+    #[serde(rename = ":accept")]
+    Accept,
+    #[serde(rename = ":decline")]
+    Decline,
     #[serde(rename = ":void")]
     Void,
 }
@@ -150,9 +245,11 @@ pub fn routes() -> OpenApiRouter<AppContext> {
         .route("/tenants/{tenant_id}/invoices/{id}/{verb}", post(act))
 }
 
-/// `:open` a draft: it needs a line, takes its number from the app's `Ids`, works out the totals of its lines and
-/// of itself, keeps its `bill_to`, owes its total and is no longer changed. `:void` an open invoice nothing was paid
-/// on; it keeps its number.
+/// `:send` (or `:open`) a draft: it needs a line, takes its number from the app's `Ids` on the first send, works out
+/// the totals of its lines and of itself, and is no longer changed; the other side answers. `:revise` gives a sent
+/// trade back to the other side as a draft (a counter-offer), `:accept` moves it to its next stage as a draft and
+/// expires the other suppliers' trades with the same reference, and `:decline` ends it. `:void` a sent trade nothing
+/// was paid on; it keeps its number.
 #[utoipa::path(
     post,
     path = "/tenants/{tenant_id}/invoices/{id}:{verb}",
@@ -160,14 +257,15 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     params(
         ("tenant_id" = Uuid, Path),
         ("id" = Uuid, Path),
-        ("verb" = String, Path, description = "open or void"),
+        ("verb" = String, Path, description = "send, open, revise, accept, decline or void"),
     ),
     responses((status = 200, body = inline(Invoice)), (status = 400), (status = 404), (status = 409)),
 )]
 async fn act(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(action): Input<Action>) -> ApiResult<Invoice> {
     match action.verb {
-        Verb::Open => lifecycle::open(&ctx.pool, &formats, &action.key).await,
+        Verb::Send => lifecycle::send(&ctx.pool, &formats, &action.key).await,
         Verb::Void => lifecycle::void(&ctx.pool, &action.key).await,
+        verb => lifecycle::answer(&ctx.pool, &action.key, verb).await,
     }
 }
 
@@ -208,8 +306,12 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
 )]
 async fn create(State(ctx): State<AppContext>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
     check(&data)?;
-    ensure_party(&ctx.pool, &data).await?;
-    crud::create(&ctx.pool, data, None).await
+    let mut transaction = ctx.pool.begin().await?;
+    ensure_party(&mut transaction, &data).await?;
+    let created = crud::create(&mut transaction, data, None).await?;
+    history::invoice(&mut transaction, created.tenant_id, created.id).await?;
+    transaction.commit().await?;
+    Ok(created)
 }
 
 #[utoipa::path(
@@ -223,9 +325,12 @@ async fn create(State(ctx): State<AppContext>, Input(data): Input<Invoice>) -> A
 async fn replace(State(ctx): State<AppContext>, Input(body): Input<Invoice>) -> ApiResult<Invoice> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, body.tenant_id, body.id, Lock::Update).await?;
-    check(&body)?;
+    let current: Invoice = crud::get(&mut transaction, &Key { tenant_id: body.tenant_id, id: body.id }).await?;
+    let kept = (body.status, body.stage, body.sent_by, &body.number) == (current.status, current.stage, current.sent_by, &current.number);
+    kept.then_some(()).ok_or_else(|| ApiError::BadRequest("only a verb changes the status, stage, sent_by or number".into()))?;
     ensure_party(&mut transaction, &body).await?;
     let replaced = crud::replace(&mut transaction, body, None).await?;
+    history::invoice(&mut transaction, replaced.tenant_id, replaced.id).await?;
     transaction.commit().await?;
     Ok(replaced)
 }
@@ -242,8 +347,9 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<Invoice>) -> 
 async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Invoice> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, body.key.tenant_id, body.key.id, Lock::Update).await?;
-    refuse_changes(&body, &["status", "kind", "party_id", "party_kind", "number"])?;
-    let patched = crud::patch(&mut transaction, body, None).await?;
+    refuse_changes(&body, &["status", "stage", "sent_by", "number", "buyer_id", "buyer_kind", "seller_id", "seller_kind"])?;
+    let patched: Invoice = crud::patch(&mut transaction, body, None).await?;
+    history::invoice(&mut transaction, patched.tenant_id, patched.id).await?;
     transaction.commit().await?;
     Ok(patched)
 }
@@ -259,6 +365,8 @@ async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiRes
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, key.tenant_id, key.id, Lock::Update).await?;
     let deleted = crud::delete(&mut transaction, &key, None).await?;
+    history::invoice(&mut transaction, key.tenant_id, key.id).await?;
+    history::lines_of(&mut transaction, key.tenant_id, key.id, true).await?;
     transaction.commit().await?;
     Ok(deleted)
 }

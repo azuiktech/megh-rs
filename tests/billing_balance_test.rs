@@ -24,9 +24,9 @@ async fn tenant(pool: &Db, name: &str) -> Uuid {
     Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap()
 }
 
-/// An open invoice of 100.00.
+/// A sent invoice of 100.00.
 async fn invoice(pool: &Db, tenant: Uuid, customer: Uuid) -> Uuid {
-    Db::query_scalar("INSERT INTO billing_invoices (tenant_id, id, party_id, number, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $3, $4, 'open', '2026-10-22', '2026-11-21', 'USD', $5, $5) RETURNING id")
+    Db::query_scalar("INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $1, 'tenant', $3, 'tenant', 'seller', $4, 'sent', '2026-10-22', '2026-11-21', 'USD', $5, $5) RETURNING id")
         .bind(tenant)
         .bind(Uuid::now_v7())
         .bind(customer)

@@ -17,6 +17,7 @@
 | S4 | Payments keep the invoice balance (`billing::balance`: `record`, `replace`, `patch`, `remove`, each one transaction that locks the invoice first and refreshes it): `amount_paid` is the sum of `amount` less `refunded` over the processing and succeeded payments, `balance_due` is the total less that; a payment for an invoice that is not open is a 409, one that pays more than is owed a 409 (nothing recorded, no number used); the payment's number comes from the app's payment `Ids` (`Formats`, scope: the payment date) when it is recorded and is never changed (a body that sets `number` is a 400); a PUT or PATCH may not move the payment to another invoice; a refund is a PATCH of `refunded`; changing or deleting a payment of an invoice that is not open is a 409 | `[~]` | #192 / #191 |
 | S5 | `parent_id` on `organizations`; a customer org must have the seller as its parent; creating a `Client` creates its org | `[ ]` | — |
 | S6 | Products sold with services (section 7): `Client.role` (#228); products, the price ledger and stock, invoice `kind`, party and PO fields, stock changes on payment, appointment products (#229) | `[~]` | #228, #229 / #227 |
+| S7 | Trades from RFQ to receipt (section 8): one `Invoice` with a `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`), `buyer_*` and `seller_*` replacing `kind` and the party, `sent_by`, statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept as another name), `:revise`, `:accept`, `:decline`, `:void`; one number from the first send; unpriced lines on an RFQ; a paid invoice is a receipt; every state of a trade and its lines kept in read-only history tables (`billing_invoice_history`, `billing_invoice_line_history`) with `GET` list and get routes. A tenant party making its own moves is not done yet | `[~]` | — |
 
 ## 2. Money (`megh::money`)
 
@@ -158,6 +159,61 @@ pub deliver_to: Option<Address>,
 - `Payment` is unchanged; it is the receipt, one per invoice in practice. When it becomes `succeeded`, a receivable invoice's product lines leave the invoice tenant's stock (409 if too little) and a payable invoice's enter it. A full refund, `failed`, `void` or a deleted payment undoes that change. The products move once per invoice: while it has a succeeded payment not refunded in full. In the transaction that already locks the invoice and refreshes its balance.
 
 **Schema** (`migrations/{postgres,sqlite}/0001_initial.sql`): tables `products`, `stocks`, `prices`; `clients.role` (nullable); `services.unit`, `price`, `currency` (defaults `session`, 0, `USD`); `appointments.products` (default `[]`); on `billing_invoices`, `party_id` (no tenant foreign key, index `billing_invoices_party`), `party_kind` (default `tenant`), `kind` (default `receivable`), `reference`, `delivery_date`, `deliver_to`.
+
+## 8. Trades from RFQ to receipt (S7)
+
+One entity, `Invoice`, carries a trade from the request for a quotation to the receipt. Its id and number never change; its `stage` moves forward. The main row always holds the current state. Every change to it, the verbs and balance refreshes included, copies the new state into a history table with the same columns, so the negotiation is the trade's history; there is no row per version in the main table and no link between rows. This supersedes `kind`, `party_id` and `party_kind` (sections 6 and 7) and the `open` status.
+
+```rust
+pub enum Stage { Rfq, Quote, Order, Invoice, Receipt }            // default Invoice
+pub enum Side { Buyer, Seller }
+pub enum InvoiceStatus { Draft, Sent, Declined, Expired, Void }
+pub enum PartyKind { Client, Tenant }
+
+pub struct Invoice {                       // table billing_invoices
+    pub tenant_id: Uuid,                   // the owner: the buyer or the seller
+    pub id: Uuid,
+    pub stage: Stage,
+    pub status: InvoiceStatus,
+    pub sent_by: Option<Side>,             // who sent it last; the other side moves next
+    pub buyer_id: Uuid, pub buyer_kind: PartyKind,
+    pub seller_id: Uuid, pub seller_kind: PartyKind,
+    pub number: Option<Name>,              // given on the first send, kept to the receipt
+    pub reference: String,                 // the buyer's reference, shared by an RFQ's copies to several suppliers
+    // date, due_date, currency, bill_to, comments, delivery_date, deliver_to, the amounts, attributes: as before
+}
+pub unit_price: Option<Micros>,            // on InvoiceLine; None only while the trade is an RFQ
+```
+
+- **Parties:** exactly one of buyer and seller is `(tenant, tenant_id)`; the other is a client of the tenant or another tenant (400 otherwise). They are set on create and a PUT; a PATCH does not change them, nor `status`, `stage`, `sent_by` or `number`, which only the verbs change.
+- **Whose move:** a draft is written by the side that did not send it last (the owner before the first send); a sent trade is answered by the side that did not send it. The owner makes its own side's moves and a client party's, through the app. When the other party is a tenant, its moves are its own: the owner's attempt is a 409, and so is an edit of a draft that tenant is writing. Reading and answering a trade as the other tenant is not done yet.
+- **Verbs** (`POST …/invoices/{id}:{verb}`, one transaction each, the row locked):
+
+| Verb | On | Effect |
+|---|---|---|
+| `:send` (or `:open`) | a draft | Needs a line, and a price on every line unless an RFQ (a missing price counts as 0 there); totals fixed, `balance_due = total`; the number taken on the first send; `sent_by` = the mover |
+| `:revise` | a sent trade | Back to `draft` for the answering side to change and send back |
+| `:accept` | a sent RFQ, quote or order | The next stage as a `draft`, written by the seller (quote, invoice) or the buyer (order). Accepting a quote expires the buyer's other RFQs and quotes with the same non-empty `reference` |
+| `:decline` | a sent trade | `declined` |
+| `:void` | a sent trade with nothing paid | `void`, keeping the number |
+
+- **Payments** are for a sent trade at the `invoice` or `receipt` stage (409 otherwise). Refreshing the balance sets the stage to `receipt` when a payment leaves nothing due and back to `invoice` when a refund leaves something due. Stock leaves the tenant when it is the seller and enters it when it is the buyer, as before.
+- **Several suppliers:** one trade per supplier with the buyer's `reference`; each is numbered and negotiated on its own.
+- **History:** `billing_invoice_history` and `billing_invoice_line_history` have the columns of `billing_invoices` and `billing_invoice_lines`, without their constraints, plus `history_id` (a UUID v7, so it orders the states in time and carries the timestamp). The key is `(tenant_id, history_id)`. One row is written, in the same transaction, after every create, PUT, PATCH, delete, verb and balance refresh; deleting a trade writes the final state of the trade and of each of its lines. It is a ledger, not the audit trail: there is no create, update or delete route, and database triggers refuse `UPDATE` and `DELETE` on both tables.
+
+```rust
+pub struct InvoiceHistory { pub history_id: Uuid, #[serde(flatten)] pub invoice: Invoice }
+pub struct InvoiceLineHistory { pub history_id: Uuid, #[serde(flatten)] pub line: InvoiceLine }
+```
+
+| Route | Use |
+|---|---|
+| `GET /tenants/{t}/invoiceHistory?filter=…` | Every state of the tenant's trades, oldest first, with AIP-160 filters, e.g. `id = "<trade>"`, `stage = "quote"`, `id = "<trade>" AND status = "sent"` |
+| `GET /tenants/{t}/invoiceHistory/{history_id}` | One state |
+| `GET /tenants/{t}/invoiceLineHistory?filter=invoice_id = "<trade>"` | Every state of a trade's lines |
+| `GET /tenants/{t}/invoiceLineHistory/{history_id}` | One line state |
+
+- **Not done:** the other tenant's view and moves (their grants are on their own tenant); expiry by `due_date`; a stage prefix on the number.
 
 ## Decided (from the clarifications)
 

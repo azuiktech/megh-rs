@@ -32,7 +32,7 @@ impl From<Invoice> for InvoiceView {
         InvoiceView {
             id: invoice.id,
             number: invoice.number.clone().map(String::from),
-            status: invoice.status.clone(),
+            status: invoice.status,
             date: invoice.date,
             due_date: invoice.due_date,
             total: money(invoice.total),

@@ -1,6 +1,6 @@
-//! What a line and an invoice come to. A line is quantity times unit price, less the discount percent, plus the tax
+//! What a line and a trade come to. A line is quantity times unit price, less the discount percent, plus the tax
 //! percentages of its taxes; the base, the tax and the total of each line are rounded to the currency's minor unit
-//! (cents), half up, with `rusty_money`'s `Money::round`. The invoice is the sum of its lines, so it adds up exactly.
+//! (cents), half up, with `rusty_money`'s `Money::round`. The trade is the sum of its lines, so it adds up exactly.
 
 use rust_decimal::Decimal;
 use rusty_money::{iso, Money, MoneyError, Round};
@@ -9,7 +9,7 @@ use crate::money::to_micros;
 
 use super::value::{Currency, Micros, Percent, Quantity};
 
-/// A line's or an invoice's amounts, in micros.
+/// A line's or a trade's amounts, in micros.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Amounts {
     pub sub_total: Micros,
@@ -51,8 +51,8 @@ fn round(amount: Decimal, currency: &iso::Currency) -> Result<Micros, TotalsErro
     }
 }
 
-/// An invoice: the sums of its lines; `TooLarge` when a sum does not fit.
-pub fn invoice(lines: &[Amounts]) -> Result<Amounts, TotalsError> {
+/// A trade: the sums of its lines; `TooLarge` when a sum does not fit.
+pub fn trade(lines: &[Amounts]) -> Result<Amounts, TotalsError> {
     let sum = |amount: fn(&Amounts) -> Micros| {
         lines.iter().try_fold(0, |sum: i64, line| sum.checked_add(i64::from(amount(line)))).map(Micros::new).ok_or(TotalsError::TooLarge)
     };

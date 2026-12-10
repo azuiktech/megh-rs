@@ -1,8 +1,8 @@
-//! S3 (docs/TPD-billing.md): what a line and an invoice come to. The base (quantity times unit price, less the
+//! S3 (docs/TPD-billing.md): what a line and a trade come to. The base (quantity times unit price, less the
 //! discount), the tax on that base (the sum of the tax percents) and their total are each rounded to the currency's
-//! minor unit, half up; the invoice is the sum of its lines.
+//! minor unit, half up; the trade is the sum of its lines.
 
-use megh::billing::totals::{invoice, line, Amounts, TotalsError};
+use megh::billing::totals::{trade, line, Amounts, TotalsError};
 use megh::billing::value::{Currency, Micros, Percent, Quantity};
 use rust_decimal::Decimal;
 
@@ -67,17 +67,17 @@ fn an_amount_too_large_to_keep_is_refused() {
 }
 
 #[test]
-fn an_invoice_is_the_sum_of_its_lines_and_adds_up() {
+fn a_trade_is_the_sum_of_its_lines_and_adds_up() {
     let lines = [amounts("26.97", "2.02", "28.99"), amounts("80.00", "0", "80.00"), amounts("0.01", "0.01", "0.02")];
-    let sum = invoice(&lines).unwrap();
+    let sum = trade(&lines).unwrap();
     assert_eq!(sum, amounts("106.98", "2.03", "109.01"));
     assert_eq!(i64::from(sum.sub_total) + i64::from(sum.tax_total), i64::from(sum.total));
-    assert_eq!(invoice(&[]).unwrap(), amounts("0", "0", "0"));
+    assert_eq!(trade(&[]).unwrap(), amounts("0", "0", "0"));
 }
 
 #[test]
-fn an_invoice_too_large_to_keep_is_refused() {
+fn a_trade_too_large_to_keep_is_refused() {
     let half = Micros::new(i64::MAX / 2 + 1);
     let line = Amounts { sub_total: half, tax_total: Micros::new(0), total: half };
-    assert!(matches!(invoice(&[line, line]), Err(TotalsError::TooLarge)), "each line fits, their sum does not");
+    assert!(matches!(trade(&[line, line]), Err(TotalsError::TooLarge)), "each line fits, their sum does not");
 }

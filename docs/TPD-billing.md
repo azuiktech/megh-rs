@@ -13,11 +13,11 @@
 | B3 to B5e | A first, larger document model (vendors, orders, credit notes, applications, payment terms, series): types, migration 0017 and CRUD routes, with the shared OpenAPI modifiers in `megh::auth::openapi`. Cut to the simple model of section 6 in S1; the history is in `CHANGELOG.md` | `[x]` | #172 to #184 |
 | S1 | Simplify: tax, invoice, invoice line, payment only; migration `0018_billing_simplified.sql` replaces 0017 (the old shape is dropped once when found); helpers use `T::TABLE_NAME`; routes and tests rewritten | `[x]` | #186 / #185 |
 | S2 | Numbering (`billing::ids`): the `Ids` trait (`scope`, `id`) the app implements, `Numbering::new(prefix, separator, Middle, padding)` as the ready-made format (`Middle` none, year, year and month, date; a longer format than a `Name` is refused), `issue(connection, org, Numbered, date, &ids)`; table `billing_counters` (migration `0019_billing_counters.sql`), one row per org, kind (`invoice`, `payment`) and scope, taken with one `INSERT … ON CONFLICT DO UPDATE … RETURNING` in the caller's transaction, so numbers are never skipped or repeated | `[x]` | #188 / #187 |
-| S3 | `POST …/invoices/{id}:open` and `:void` (`billing::lifecycle`, like booking's appointment verbs): `:open` needs a line (409), live taxes of the org on the lines (400), takes the number from the app's invoice `Ids` (the scope is the invoice date), stores each line's `sub_total` and `total` and the invoice's `sub_total`, `tax_total`, `total`, `amount_paid = 0`, `balance_due = total`, keeps `bill_to` as drafted (the customer org has no address yet), in one transaction; `:void` only an open invoice with `amount_paid = 0` (409 otherwise), keeping its number. `billing::totals`: a line's base (quantity times price less the discount), its tax (the sum of its tax percents, on the rounded base) and total are each rounded to the currency's minor unit, half up (`Money::round`); the invoice is the sum of its lines. The app gives the router `Formats` (invoice and payment `Ids`) as an axum `Extension` | `[x]` | #190 / #189 |
+| S3 | `POST …/trades/{id}:open` and `:void` (`billing::lifecycle`, like booking's appointment verbs): `:open` needs a line (409), live taxes of the org on the lines (400), takes the number from the app's invoice `Ids` (the scope is the invoice date), stores each line's `sub_total` and `total` and the invoice's `sub_total`, `tax_total`, `total`, `amount_paid = 0`, `balance_due = total`, keeps `bill_to` as drafted (the customer org has no address yet), in one transaction; `:void` only an open invoice with `amount_paid = 0` (409 otherwise), keeping its number. `billing::totals`: a line's base (quantity times price less the discount), its tax (the sum of its tax percents, on the rounded base) and total are each rounded to the currency's minor unit, half up (`Money::round`); the invoice is the sum of its lines. The app gives the router `Formats` (invoice and payment `Ids`) as an axum `Extension` | `[x]` | #190 / #189 |
 | S4 | Payments keep the invoice balance (`billing::balance`: `record`, `replace`, `patch`, `remove`, each one transaction that locks the invoice first and refreshes it): `amount_paid` is the sum of `amount` less `refunded` over the processing and succeeded payments, `balance_due` is the total less that; a payment for an invoice that is not open is a 409, one that pays more than is owed a 409 (nothing recorded, no number used); the payment's number comes from the app's payment `Ids` (`Formats`, scope: the payment date) when it is recorded and is never changed (a body that sets `number` is a 400); a PUT or PATCH may not move the payment to another invoice; a refund is a PATCH of `refunded`; changing or deleting a payment of an invoice that is not open is a 409 | `[~]` | #192 / #191 |
 | S5 | `parent_id` on `organizations`; a customer org must have the seller as its parent; creating a `Client` creates its org | `[ ]` | — |
 | S6 | Products sold with services (section 7): `Client.role` (#228); products, the price ledger and stock, invoice `kind`, party and PO fields, stock changes on payment, appointment products (#229) | `[~]` | #228, #229 / #227 |
-| S7 | Trades from RFQ to receipt (section 8): one `Invoice` with a `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`), `buyer_*` and `seller_*` replacing `kind` and the party, `sent_by`, statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept as another name), `:revise`, `:accept`, `:decline`, `:void`; one number from the first send; unpriced lines on an RFQ; a paid invoice is a receipt; every state of a trade and its lines kept in read-only history tables (`billing_invoice_history`, `billing_invoice_line_history`) with `GET` list and get routes. A tenant party making its own moves is not done yet | `[~]` | — |
+| S7 | Trades from RFQ to receipt (section 8): one `Trade` with a `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`), `buyer_*` and `seller_*` replacing `kind` and the party, `sent_by`, statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept as another name), `:revise`, `:accept`, `:decline`, `:void`; one number from the first send; unpriced lines on an RFQ; a paid invoice is a receipt; every state of a trade and its lines kept in read-only history tables (`billing_trade_history`, `billing_trade_line_history`) with `GET` list and get routes. A tenant party making its own moves is not done yet | `[~]` | — |
 
 ## 2. Money (`megh::money`)
 
@@ -83,13 +83,13 @@ Behaviour follows megh-go: `subscribe` replaces the organization's subscription 
 
 ## 6. Invoices and payments (the simple model)
 
-Fields follow HubSpot's invoice, line item and payment objects (the stored amounts, `bill_to`, the refund kept on the payment); product and inventory come from Odoo and Zoho. Module `megh::billing`: one file per entity with its routes, as booking does (`tax`, `invoice` with `:open` and `:void`, `invoice_line`, `payment`), the router and OpenAPI in `mod.rs`, and `value`, `ids`, `totals`, `lifecycle`, `balance`, `draft`; every entity is `Entity<Uuid, XData>` keyed by `(org_id, id)` like `Client`; `Address`, `Attributes` and `Name` are those of `booking::value`. Tables `billing_taxes`, `billing_invoices`, `billing_invoice_lines`, `billing_payments` (prefixed so `CREATE TABLE IF NOT EXISTS` cannot meet an application's own `invoices` or `payments`).
+Fields follow HubSpot's invoice, line item and payment objects (the stored amounts, `bill_to`, the refund kept on the payment); product and inventory come from Odoo and Zoho. Module `megh::billing`: one file per entity with its routes, as booking does (`tax`, `invoice` with `:open` and `:void`, `invoice_line`, `payment`), the router and OpenAPI in `mod.rs`, and `value`, `ids`, `totals`, `lifecycle`, `balance`, `draft`; every entity is `Entity<Uuid, XData>` keyed by `(org_id, id)` like `Client`; `Address`, `Attributes` and `Name` are those of `booking::value`. Tables `billing_taxes`, `billing_trades`, `billing_trade_lines`, `billing_payments` (prefixed so `CREATE TABLE IF NOT EXISTS` cannot meet an application's own `invoices` or `payments`).
 
 - **Values** (`billing::value`): `Micros` (millionths of the invoice's currency), `Currency` (ISO 4217), `Quantity`, `Percent`, `PaymentMethod` (`cash | cheque | card | bank_transfer | other`).
 - **`Tax`:** name and a percentage.
-- **`Invoice`:** the party is set by `party_id` and `party_kind` (section 7); `number` is `None` while a draft; `status` `draft | open | void`; `date`, `due_date`, `currency`, `bill_to` (the customer's address, copied at `:open`), `comments`; `sub_total`, `tax_total`, `total`, `amount_paid`, `balance_due` (stored, as HubSpot does, so overdue and unpaid are plain `WHERE` clauses). Created only as a draft; changed or deleted only while a draft (409 otherwise); `status`, `customer_id` and `number` are not patched (400).
-- **`InvoiceLine`:** a product (no table yet), a service with its appointment, or neither; quantity, unit price, discount percent, tax ids. Locked with its invoice. A line names a product or a service, not both.
-- **`Payment`:** one payment pays one open invoice (409 if draft or void; 400 if not the org's); its number is made when it is recorded; `amount > 0`; `refunded` between nothing and `amount`; `method`, `status` `processing | succeeded | failed | void`; `invoice_id` is not patched.
+- **`Trade`:** the party is set by `party_id` and `party_kind` (section 7); `number` is `None` while a draft; `status` `draft | open | void`; `date`, `due_date`, `currency`, `bill_to` (the customer's address, copied at `:open`), `comments`; `sub_total`, `tax_total`, `total`, `amount_paid`, `balance_due` (stored, as HubSpot does, so overdue and unpaid are plain `WHERE` clauses). Created only as a draft; changed or deleted only while a draft (409 otherwise); `status`, `customer_id` and `number` are not patched (400).
+- **`TradeLine`:** a product (no table yet), a service with its appointment, or neither; quantity, unit price, discount percent, tax ids. Locked with its invoice. A line names a product or a service, not both.
+- **`Payment`:** one payment pays one open invoice (409 if draft or void; 400 if not the org's); its number is made when it is recorded; `amount > 0`; `refunded` between nothing and `amount`; `method`, `status` `processing | succeeded | failed | void`; `trade_id` is not patched.
 - **Numbers:** the app passes an `Ids` function (S2) and the result is stored as a `Name`; a row of `billing_counters` per org, kind of document and scope numbers them, and a new scope (a new year, say) starts at 1.
 - **Later:** a fixed-amount discount or tax (usually a voucher applied to a payment); credit notes and vendor credits; orders and purchases (with stock); an org's own address, tax id and base currency for the invoice header; exchange rates; payment terms; recurring invoices for customers. Not now, on purpose.
 
@@ -158,23 +158,23 @@ pub deliver_to: Option<Address>,
 - The other party is a client (a supplier is a client with a role) or a tenant. A PO is a payable invoice that is still a draft; it has no entity of its own.
 - `Payment` is unchanged; it is the receipt, one per invoice in practice. When it becomes `succeeded`, a receivable invoice's product lines leave the invoice tenant's stock (409 if too little) and a payable invoice's enter it. A full refund, `failed`, `void` or a deleted payment undoes that change. The products move once per invoice: while it has a succeeded payment not refunded in full. In the transaction that already locks the invoice and refreshes its balance.
 
-**Schema** (`migrations/{postgres,sqlite}/0001_initial.sql`): tables `products`, `stocks`, `prices`; `clients.role` (nullable); `services.unit`, `price`, `currency` (defaults `session`, 0, `USD`); `appointments.products` (default `[]`); on `billing_invoices`, `party_id` (no tenant foreign key, index `billing_invoices_party`), `party_kind` (default `tenant`), `kind` (default `receivable`), `reference`, `delivery_date`, `deliver_to`.
+**Schema** (`migrations/{postgres,sqlite}/0001_initial.sql`): tables `products`, `stocks`, `prices`; `clients.role` (nullable); `services.unit`, `price`, `currency` (defaults `session`, 0, `USD`); `appointments.products` (default `[]`); on `billing_trades`, `party_id` (no tenant foreign key, index `billing_trades_party`), `party_kind` (default `tenant`), `kind` (default `receivable`), `reference`, `delivery_date`, `deliver_to`.
 
 ## 8. Trades from RFQ to receipt (S7)
 
-One entity, `Invoice`, carries a trade from the request for a quotation to the receipt. Its id and number never change; its `stage` moves forward. The main row always holds the current state. Every change to it, the verbs and balance refreshes included, copies the new state into a history table with the same columns, so the negotiation is the trade's history; there is no row per version in the main table and no link between rows. This supersedes `kind`, `party_id` and `party_kind` (sections 6 and 7) and the `open` status.
+One entity, `Trade`, carries a trade from the request for a quotation to the receipt. Its id and number never change; its `stage` moves forward. The main row always holds the current state. Every change to it, the verbs and balance refreshes included, copies the new state into a history table with the same columns, so the negotiation is the trade's history; there is no row per version in the main table and no link between rows. This supersedes `kind`, `party_id` and `party_kind` (sections 6 and 7) and the `open` status.
 
 ```rust
 pub enum Stage { Rfq, Quote, Order, Invoice, Receipt }            // default Invoice
 pub enum Side { Buyer, Seller }
-pub enum InvoiceStatus { Draft, Sent, Declined, Expired, Void }
+pub enum TradeStatus { Draft, Sent, Declined, Expired, Void }
 pub enum PartyKind { Client, Tenant }
 
-pub struct Invoice {                       // table billing_invoices
+pub struct Trade {                         // table billing_trades
     pub tenant_id: Uuid,                   // the owner: the buyer or the seller
     pub id: Uuid,
     pub stage: Stage,
-    pub status: InvoiceStatus,
+    pub status: TradeStatus,
     pub sent_by: Option<Side>,             // who sent it last; the other side moves next
     pub buyer_id: Uuid, pub buyer_kind: PartyKind,
     pub seller_id: Uuid, pub seller_kind: PartyKind,
@@ -182,12 +182,12 @@ pub struct Invoice {                       // table billing_invoices
     pub reference: String,                 // the buyer's reference, shared by an RFQ's copies to several suppliers
     // date, due_date, currency, bill_to, comments, delivery_date, deliver_to, the amounts, attributes: as before
 }
-pub unit_price: Option<Micros>,            // on InvoiceLine; None only while the trade is an RFQ
+pub unit_price: Option<Micros>,            // on TradeLine; None only while the trade is an RFQ
 ```
 
 - **Parties:** exactly one of buyer and seller is `(tenant, tenant_id)`; the other is a client of the tenant or another tenant (400 otherwise). They are set on create and a PUT; a PATCH does not change them, nor `status`, `stage`, `sent_by` or `number`, which only the verbs change.
 - **Whose move:** a draft is written by the side that did not send it last (the owner before the first send); a sent trade is answered by the side that did not send it. The owner makes its own side's moves and a client party's, through the app. When the other party is a tenant, its moves are its own: the owner's attempt is a 409, and so is an edit of a draft that tenant is writing. Reading and answering a trade as the other tenant is not done yet.
-- **Verbs** (`POST …/invoices/{id}:{verb}`, one transaction each, the row locked):
+- **Verbs** (`POST …/trades/{id}:{verb}`, one transaction each, the row locked):
 
 | Verb | On | Effect |
 |---|---|---|
@@ -199,19 +199,19 @@ pub unit_price: Option<Micros>,            // on InvoiceLine; None only while th
 
 - **Payments** are for a sent trade at the `invoice` or `receipt` stage (409 otherwise). Refreshing the balance sets the stage to `receipt` when a payment leaves nothing due and back to `invoice` when a refund leaves something due. Stock leaves the tenant when it is the seller and enters it when it is the buyer, as before.
 - **Several suppliers:** one trade per supplier with the buyer's `reference`; each is numbered and negotiated on its own.
-- **History:** `billing_invoice_history` and `billing_invoice_line_history` have the columns of `billing_invoices` and `billing_invoice_lines`, without their constraints, plus `history_id` (a UUID v7, so it orders the states in time and carries the timestamp). The key is `(tenant_id, history_id)`. One row is written, in the same transaction, after every create, PUT, PATCH, delete, verb and balance refresh; deleting a trade writes the final state of the trade and of each of its lines. It is a ledger, not the audit trail: there is no create, update or delete route, and database triggers refuse `UPDATE` and `DELETE` on both tables.
+- **History:** `billing_trade_history` and `billing_trade_line_history` have the columns of `billing_trades` and `billing_trade_lines`, without their constraints, plus `history_id` (a UUID v7, so it orders the states in time and carries the timestamp). The key is `(tenant_id, history_id)`. One row is written, in the same transaction, after every create, PUT, PATCH, delete, verb and balance refresh; deleting a trade writes the final state of the trade and of each of its lines. It is a ledger, not the audit trail: there is no create, update or delete route, and database triggers refuse `UPDATE` and `DELETE` on both tables.
 
 ```rust
-pub struct InvoiceHistory { pub history_id: Uuid, #[serde(flatten)] pub invoice: Invoice }
-pub struct InvoiceLineHistory { pub history_id: Uuid, #[serde(flatten)] pub line: InvoiceLine }
+pub struct TradeHistory { pub history_id: Uuid, #[serde(flatten)] pub trade: Trade }
+pub struct TradeLineHistory { pub history_id: Uuid, #[serde(flatten)] pub line: TradeLine }
 ```
 
 | Route | Use |
 |---|---|
-| `GET /tenants/{t}/invoiceHistory?filter=…` | Every state of the tenant's trades, oldest first, with AIP-160 filters, e.g. `id = "<trade>"`, `stage = "quote"`, `id = "<trade>" AND status = "sent"` |
-| `GET /tenants/{t}/invoiceHistory/{history_id}` | One state |
-| `GET /tenants/{t}/invoiceLineHistory?filter=invoice_id = "<trade>"` | Every state of a trade's lines |
-| `GET /tenants/{t}/invoiceLineHistory/{history_id}` | One line state |
+| `GET /tenants/{t}/tradeHistory?filter=…` | Every state of the tenant's trades, oldest first, with AIP-160 filters, e.g. `id = "<trade>"`, `stage = "quote"`, `id = "<trade>" AND status = "sent"` |
+| `GET /tenants/{t}/tradeHistory/{history_id}` | One state |
+| `GET /tenants/{t}/tradeLineHistory?filter=trade_id = "<trade>"` | Every state of a trade's lines |
+| `GET /tenants/{t}/tradeLineHistory/{history_id}` | One line state |
 
 - **Not done:** the other tenant's view and moves (their grants are on their own tenant); expiry by `due_date`; a stage prefix on the number.
 
@@ -219,5 +219,5 @@ pub struct InvoiceLineHistory { pub history_id: Uuid, #[serde(flatten)] pub line
 
 - `totals::invoice` returns `Result<Amounts, TotalsError>`; `TooLarge` on overflow.
 - `subscribe` refuses fewer than 1 seat (`InvalidSeats`), as `change_seats` does.
-- A `PUT` that changes a line's `invoice_id` is a 400, as `PATCH` is; a line never changes invoice.
+- A `PUT` that changes a line's `trade_id` is a 400, as `PATCH` is; a line never changes invoice.
 - Invoice writes run in a transaction in which `ensure_draft` locks the invoice `FOR UPDATE` and line checks lock it `FOR SHARE`.

@@ -12,52 +12,52 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 use validator::Validate;
 
-use super::invoice::Invoice;
-use super::invoice_line::InvoiceLine;
+use super::trade::Trade;
+use super::trade_line::TradeLine;
 use crate::auth::crud;
 use crate::auth::rest::{ApiResult, AppContext, Input, Key, ListRequest, Page};
 use crate::{Db, Table, Tx};
 
 /// A trade as it was: its columns as they stood, from its `updated_at` (or `created_at`) until the next row.
-#[crate::entity(table = "billing_invoice_history", keys = ["tenant_id", "history_id"])]
+#[crate::entity(table = "billing_trade_history", keys = ["tenant_id", "history_id"])]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
-pub struct InvoiceHistory {
+pub struct TradeHistory {
     pub history_id: Uuid,
     #[serde(flatten)]
     #[sqlx(flatten)]
-    pub invoice: Invoice,
+    pub trade: Trade,
 }
 
 /// A line as it was, the same way.
-#[crate::entity(table = "billing_invoice_line_history", keys = ["tenant_id", "history_id"])]
+#[crate::entity(table = "billing_trade_line_history", keys = ["tenant_id", "history_id"])]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
-pub struct InvoiceLineHistory {
+pub struct TradeLineHistory {
     pub history_id: Uuid,
     #[serde(flatten)]
     #[sqlx(flatten)]
-    pub line: InvoiceLine,
+    pub line: TradeLine,
 }
 
 /// Adds the trade as it now is, deleted or not, to its history.
-pub(super) async fn invoice(connection: &mut Tx, tenant_id: Uuid, id: Uuid) -> ApiResult<()> {
-    copy::<Invoice>(connection, InvoiceHistory::TABLE_NAME, "id", tenant_id, id).await
+pub(super) async fn trade(connection: &mut Tx, tenant_id: Uuid, id: Uuid) -> ApiResult<()> {
+    copy::<Trade>(connection, TradeHistory::TABLE_NAME, "id", tenant_id, id).await
 }
 
 /// Adds the line as it now is, deleted or not, to its history.
 pub(super) async fn line(connection: &mut Tx, tenant_id: Uuid, id: Uuid) -> ApiResult<()> {
-    copy::<InvoiceLine>(connection, InvoiceLineHistory::TABLE_NAME, "id", tenant_id, id).await
+    copy::<TradeLine>(connection, TradeLineHistory::TABLE_NAME, "id", tenant_id, id).await
 }
 
 /// Adds each line of the trade as it now is to its history: the live lines, or, after the trade is deleted, the
 /// lines deleted with it.
-pub(super) async fn lines_of(connection: &mut Tx, tenant_id: Uuid, invoice_id: Uuid, deleted_with: bool) -> ApiResult<()> {
+pub(super) async fn lines_of(connection: &mut Tx, tenant_id: Uuid, trade_id: Uuid, deleted_with: bool) -> ApiResult<()> {
     let which = if deleted_with {
-        format!("deleted_at = (SELECT deleted_at FROM {} WHERE tenant_id = $1 AND id = $2)", Invoice::TABLE_NAME)
+        format!("deleted_at = (SELECT deleted_at FROM {} WHERE tenant_id = $1 AND id = $2)", Trade::TABLE_NAME)
     } else {
         "deleted_at IS NULL".to_string()
     };
-    let query = format!("SELECT id FROM {} WHERE tenant_id = $1 AND invoice_id = $2 AND {which} ORDER BY position, id", InvoiceLine::TABLE_NAME);
-    let ids: Vec<Uuid> = Db::query_scalar(&query).bind(tenant_id).bind(invoice_id).fetch_all(&mut *connection).await?;
+    let query = format!("SELECT id FROM {} WHERE tenant_id = $1 AND trade_id = $2 AND {which} ORDER BY position, id", TradeLine::TABLE_NAME);
+    let ids: Vec<Uuid> = Db::query_scalar(&query).bind(tenant_id).bind(trade_id).fetch_all(&mut *connection).await?;
     for id in ids {
         line(connection, tenant_id, id).await?;
     }
@@ -77,8 +77,8 @@ async fn copy<T: Table>(connection: &mut Tx, history: &str, key: &str, tenant_id
 
 pub fn routes() -> OpenApiRouter<AppContext> {
     OpenApiRouter::new()
-        .routes(routes!(list_invoices))
-        .routes(routes!(get_invoice))
+        .routes(routes!(list_trades))
+        .routes(routes!(get_trade))
         .routes(routes!(list_lines))
         .routes(routes!(get_line))
 }
@@ -87,55 +87,55 @@ pub fn routes() -> OpenApiRouter<AppContext> {
 /// `id = "…" AND stage = "quote"`; what was sent, `status = "sent"`; since a time, `updated_at > "2026-12-06T10:00:00Z"`.
 #[utoipa::path(
     get,
-    path = "/tenants/{tenant_id}/invoiceHistory",
-    tag = "invoiceHistory",
+    path = "/tenants/{tenant_id}/tradeHistory",
+    tag = "tradeHistory",
     params(
         ("tenant_id" = Uuid, Path),
         ("filter" = Option<String>, Query, description = "AIP-160 filter (https://google.aip.dev/160) on any field of the trade or `history_id`. Example: `id = \"…\" AND stage = \"quote\"`."),
         ("page_size" = Option<u16>, Query),
         ("page_token" = Option<String>, Query),
     ),
-    responses((status = 200, body = inline(Page<InvoiceHistory>))),
+    responses((status = 200, body = inline(Page<TradeHistory>))),
 )]
-async fn list_invoices(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<InvoiceHistory>> {
+async fn list_trades(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<TradeHistory>> {
     crud::list(&ctx.pool, &request).await
 }
 
 #[utoipa::path(
     get,
-    path = "/tenants/{tenant_id}/invoiceHistory/{id}",
-    tag = "invoiceHistory",
+    path = "/tenants/{tenant_id}/tradeHistory/{id}",
+    tag = "tradeHistory",
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path, description = "The `history_id`.")),
-    responses((status = 200, body = inline(InvoiceHistory)), (status = 404)),
+    responses((status = 200, body = inline(TradeHistory)), (status = 404)),
 )]
-async fn get_invoice(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<InvoiceHistory> {
+async fn get_trade(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<TradeHistory> {
     crud::get(&ctx.pool, &key).await
 }
 
-/// Every state of the tenant's trade lines, oldest first. A trade's lines: `invoice_id = "…"`; one line: `id = "…"`.
+/// Every state of the tenant's trade lines, oldest first. A trade's lines: `trade_id = "…"`; one line: `id = "…"`.
 #[utoipa::path(
     get,
-    path = "/tenants/{tenant_id}/invoiceLineHistory",
-    tag = "invoiceLineHistory",
+    path = "/tenants/{tenant_id}/tradeLineHistory",
+    tag = "tradeLineHistory",
     params(
         ("tenant_id" = Uuid, Path),
-        ("filter" = Option<String>, Query, description = "AIP-160 filter (https://google.aip.dev/160) on any field of the line or `history_id`. Example: `invoice_id = \"…\"`."),
+        ("filter" = Option<String>, Query, description = "AIP-160 filter (https://google.aip.dev/160) on any field of the line or `history_id`. Example: `trade_id = \"…\"`."),
         ("page_size" = Option<u16>, Query),
         ("page_token" = Option<String>, Query),
     ),
-    responses((status = 200, body = inline(Page<InvoiceLineHistory>))),
+    responses((status = 200, body = inline(Page<TradeLineHistory>))),
 )]
-async fn list_lines(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<InvoiceLineHistory>> {
+async fn list_lines(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<TradeLineHistory>> {
     crud::list(&ctx.pool, &request).await
 }
 
 #[utoipa::path(
     get,
-    path = "/tenants/{tenant_id}/invoiceLineHistory/{id}",
-    tag = "invoiceLineHistory",
+    path = "/tenants/{tenant_id}/tradeLineHistory/{id}",
+    tag = "tradeLineHistory",
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path, description = "The `history_id`.")),
-    responses((status = 200, body = inline(InvoiceLineHistory)), (status = 404)),
+    responses((status = 200, body = inline(TradeLineHistory)), (status = 404)),
 )]
-async fn get_line(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<InvoiceLineHistory> {
+async fn get_line(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<TradeLineHistory> {
     crud::get(&ctx.pool, &key).await
 }

@@ -1,4 +1,4 @@
-//! S6d (docs/TPD-billing.md section 7, #227): stock follows payments. When an invoice gets a succeeded payment, its
+//! S6d (docs/TPD-billing.md section 7, #227): stock follows payments. When a trade gets a succeeded payment, its
 //! product lines leave the tenant's stock (receivable) or enter it (payable); a full refund, a failure or a void undoes
 //! that. Selling more than is held is a 409.
 
@@ -60,12 +60,12 @@ async fn on_hand(pool: &Db, tenant: Uuid, product: Uuid) -> Option<String> {
         .unwrap()
 }
 
-/// A sent invoice of 100.00 with one line of `quantity` of the product.
-async fn invoice(pool: &Db, tenant: Uuid, kind: &str, product: Uuid, quantity: i32) -> Uuid {
+/// A sent trade of 100.00 with one line of `quantity` of the product.
+async fn trade(pool: &Db, tenant: Uuid, kind: &str, product: Uuid, quantity: i32) -> Uuid {
     let id: Uuid = Db::query_scalar(
-        "INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
+        "INSERT INTO billing_trades (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
          VALUES ($1, uuidv7(), CASE WHEN $2 = 'payable' THEN $4 ELSE $1 END, CASE WHEN $2 = 'payable' THEN 'client' ELSE 'tenant' END, CASE WHEN $2 = 'payable' THEN $1 ELSE $4 END, CASE WHEN $2 = 'payable' THEN 'tenant' ELSE 'client' END, 'seller', uuidv7()::text, 'sent', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",
-    ).sqlite("INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
+    ).sqlite("INSERT INTO billing_trades (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, number, status, date, due_date, currency, total, balance_due)
          VALUES ($1, (unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))), CASE WHEN $2 = 'payable' THEN $4 ELSE $1 END, CASE WHEN $2 = 'payable' THEN 'client' ELSE 'tenant' END, CASE WHEN $2 = 'payable' THEN $1 ELSE $4 END, CASE WHEN $2 = 'payable' THEN 'tenant' ELSE 'client' END, 'seller', lower(hex((unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))))), 'sent', '2026-10-27', '2026-11-26', 'USD', $3, $3) RETURNING id",)
     .bind(tenant)
     .bind(kind)
@@ -75,9 +75,9 @@ async fn invoice(pool: &Db, tenant: Uuid, kind: &str, product: Uuid, quantity: i
     .await
     .unwrap();
     Db::query(
-        "INSERT INTO billing_invoice_lines (tenant_id, id, invoice_id, position, product_id, description, quantity, unit_price)
+        "INSERT INTO billing_trade_lines (tenant_id, id, trade_id, position, product_id, description, quantity, unit_price)
          VALUES ($1, uuidv7(), $2, 1, $3, 'Hair colour', $4, 12000000)",
-    ).sqlite("INSERT INTO billing_invoice_lines (tenant_id, id, invoice_id, position, product_id, description, quantity, unit_price)
+    ).sqlite("INSERT INTO billing_trade_lines (tenant_id, id, trade_id, position, product_id, description, quantity, unit_price)
          VALUES ($1, (unhex(printf('%012x', CAST(unixepoch('subsec') * 1000 AS INTEGER)) || '7' || substr(hex(randomblob(2)), 2, 3) || substr('89ab', 1 + abs(random()) % 4, 1) || substr(hex(randomblob(2)), 2, 3) || hex(randomblob(6)))), $2, 1, $3, 'Hair colour', $4, 12000000)",)
     .bind(tenant)
     .bind(id)
@@ -98,7 +98,7 @@ fn app(pool: Db, tenant: Uuid) -> Router {
     let grants = vec![
         Grant::new(format!("tenants:read:{tenant}")),
         Grant::new("payments:*"),
-        Grant::new("invoices:*"),
+        Grant::new("trades:*"),
     ];
     Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
@@ -127,8 +127,8 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode
     )
 }
 
-fn pay(invoice: Uuid, status: &str) -> Value {
-    json!({"invoice_id": invoice, "date": "2026-10-27", "amount": HUNDRED, "method": "card", "status": status})
+fn pay(trade: Uuid, status: &str) -> Value {
+    json!({"trade_id": trade, "date": "2026-10-27", "amount": HUNDRED, "method": "card", "status": status})
 }
 
 dual!(a_paid_sale_takes_its_products_from_stock_until_undone);
@@ -138,7 +138,7 @@ async fn a_paid_sale_takes_its_products_from_stock_until_undone(pool: Db) {
     hold(&pool, mine, colour, 4).await;
     let app = app(pool.clone(), mine);
     let payments = format!("/api/v1/tenants/{mine}/payments");
-    let sale = invoice(&pool, mine, "receivable", colour, 2).await;
+    let sale = trade(&pool, mine, "receivable", colour, 2).await;
 
     let (status, waiting) = call(&app, "POST", &payments, pay(sale, "processing")).await;
     assert_eq!(status, StatusCode::OK, "{waiting}");
@@ -227,7 +227,7 @@ async fn selling_more_than_is_held_is_refused(pool: Db) {
     let app = app(pool.clone(), mine);
     let payments = format!("/api/v1/tenants/{mine}/payments");
 
-    let too_many = invoice(&pool, mine, "receivable", colour, 2).await;
+    let too_many = trade(&pool, mine, "receivable", colour, 2).await;
     let (status, refused) = call(&app, "POST", &payments, pay(too_many, "succeeded")).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(on_hand(&pool, mine, colour).await.as_deref(), Some("1"));
@@ -237,7 +237,7 @@ async fn selling_more_than_is_held_is_refused(pool: Db) {
         "nothing recorded"
     );
 
-    let none_held = invoice(&pool, mine, "receivable", gloves, 1).await;
+    let none_held = trade(&pool, mine, "receivable", gloves, 1).await;
     assert_eq!(
         call(&app, "POST", &payments, pay(none_held, "succeeded"))
             .await
@@ -256,7 +256,7 @@ async fn a_paid_bill_adds_its_products_to_stock(pool: Db) {
     let app = app(pool.clone(), mine);
     let payments = format!("/api/v1/tenants/{mine}/payments");
 
-    let bill = invoice(&pool, mine, "payable", colour, 3).await;
+    let bill = trade(&pool, mine, "payable", colour, 3).await;
     let (status, paid) = call(&app, "POST", &payments, pay(bill, "succeeded")).await;
     assert_eq!(status, StatusCode::OK, "{paid}");
     assert_eq!(
@@ -265,7 +265,7 @@ async fn a_paid_bill_adds_its_products_to_stock(pool: Db) {
         "the first stock of another tenant's product"
     );
 
-    let again = invoice(&pool, mine, "payable", colour, 2).await;
+    let again = trade(&pool, mine, "payable", colour, 2).await;
     let (_, second) = call(&app, "POST", &payments, pay(again, "succeeded")).await;
     assert_eq!(on_hand(&pool, mine, colour).await.as_deref(), Some("5"));
     let item = format!("{payments}/{}", second["id"].as_str().unwrap());

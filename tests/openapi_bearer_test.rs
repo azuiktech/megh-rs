@@ -32,11 +32,11 @@ fn every_operation_has_its_own_id_named_by_its_tag() {
     let ids: std::collections::HashSet<&str> = operations.iter().map(|operation| operation["operationId"].as_str().unwrap()).collect();
 
     assert_eq!(ids.len(), operations.len());
-    assert!(ids.contains("invoices_create") && ids.contains("invoiceLines_list") && ids.contains("payments_create") && ids.contains("invoices_act"));
+    assert!(ids.contains("trades_create") && ids.contains("tradeLines_list") && ids.contains("payments_create") && ids.contains("trades_act"));
 }
 
 #[test]
-fn an_invoice_payment_and_an_appointment_payment_are_described_apart() {
+fn a_trade_payment_and_an_appointment_payment_are_described_apart() {
     let schemas = &spec()["components"]["schemas"];
     let required = |name: &str| -> Vec<String> { serde_json::from_value(schemas[name]["required"].clone()).unwrap_or_default() };
 

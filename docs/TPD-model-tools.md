@@ -20,12 +20,12 @@ Decided by the user (2026-12-09, 2026-12-10):
 - `src/model/mod.rs`: `router()`; `ClientKey`, matched by the tenant's client identity as an AIP-160 filter on the clients list (a phone matches any of the client's phones); `one()`: none is a 404, several a 409 listing them.
 - `src/model/booking.rs`: `find_open_times`, `book_appointment`, `reschedule_appointment`, `update_appointment`, `search_appointments`; open times follow the `slots:search` pages.
 - `src/model/clients.rs`: `find_client`, `save_client` (a new client's `name` is its first and last name).
-- `src/model/billing.rs`: `search_products`, `record_payment` (dated today; takes `trade`, answers `Trade`).
-- `src/model/trades.rs`: `create_trade`, `change_trade_lines`, `update_trade`, `search_trades`; `Trade`, `TradeLine`. A draft's line totals are worked out when it is sent, as for any trade.
+- `src/model/billing.rs`: `search_products`, `record_payment` (dated today; takes `trade`, answers `TradeSummary`).
+- `src/model/trades.rs`: `create_trade`, `change_trade_lines`, `update_trade`, `search_trades`; `TradeSummary`, `TradeLineSummary`. A draft's line totals are worked out when it is sent, as for any trade.
 - `src/tenant/model.rs`: `ClientField`, `ClientIdentity`, `set_client_identity`, `client_identity`; column `tenants.client_identity`.
-- `src/billing/ids.rs`, `src/billing/invoice.rs`: `Numbered::Draft`, `Formats::draft`, `Formats::with_drafts`, `ids::drafts()`; column `draft_number` on `billing_invoices` (unique per tenant) and its history; a PUT keeps it, a PATCH of it is refused; the counters' `document` may be `draft`.
-- The handlers the tools call are `pub(crate)`: clients list, create, patch; services and products list; `:stock`; `slots:search`; reservations hold; appointments list, create, patch, delete and their verbs; invoices list, get and their verbs; payments create.
-- Also `pub(crate)` for the trade tools: invoices create, invoiceLines list, create, patch, delete, products get.
+- `src/billing/ids.rs`, `src/billing/trade.rs`: `Numbered::Draft`, `Formats::draft`, `Formats::with_drafts`, `ids::drafts()`; column `draft_number` on `billing_trades` (unique per tenant) and its history; a PUT keeps it, a PATCH of it is refused; the counters' `document` may be `draft`.
+- The handlers the tools call are `pub(crate)`: clients list, create, patch; services and products list; `:stock`; `slots:search`; reservations hold; appointments list, create, patch, delete and their verbs; trades list, get and their verbs; payments create.
+- Also `pub(crate)` for the trade tools: trades create, tradeLines list, create, patch, delete, products get.
 - Tests: `tests/model_tools_test.rs`, on PostgreSQL and SQLite.
 
 ### How the caller reads
@@ -70,7 +70,7 @@ fn one<T>(page: Page<T>) -> ApiResult<T>;          // none: 404; several: 409 li
 | `find_client` | `client` | clients list | `[{first_name, last_name, email, phone}]` |
 | `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone}` |
 | `search_products` | `sku?`, `name?` | products list, products `:stock` | `[{sku, name, price, on_hand}]` |
-| `record_payment` | `trade` (its number or draft number), `amount`, `method` | invoices list, payments create, invoices get | `Trade` |
+| `record_payment` | `trade` (its number or draft number), `amount`, `method` | trades list, payments create, trades get | `TradeSummary` |
 
 The tenant's client identity (`src/tenant/model.rs`, a `client_identity` JSON column on `tenants`; none set is the default):
 
@@ -80,7 +80,7 @@ pub struct ClientIdentity(pub Vec<Vec<ClientField>>);   // default [[FirstName, 
 pub async fn set_client_identity(db: &Db, tenant_id: Uuid, identity: &ClientIdentity) -> Result<(), sqlx::Error>;
 ```
 
-Draft numbers (`src/billing/ids.rs`, `src/billing/invoice.rs`, a `draft_number` column on `billing_invoices`): an invoice gets one when it is created, `D-{year}-{0001}` unless the app's `Formats::with_drafts` says otherwise, and keeps it. A tool's `invoice` is its number or its draft number.
+Draft numbers (`src/billing/ids.rs`, `src/billing/trade.rs`, a `draft_number` column on `billing_trades`): an invoice gets one when it is created, `D-{year}-{0001}` unless the app's `Formats::with_drafts` says otherwise, and keeps it. A tool's `invoice` is its number or its draft number.
 
 Times in the request's offset; money as `"120.00 USD"`; empty values left out.
 
@@ -90,17 +90,17 @@ Trade tools (issue #352). The other party is a client, named by its `ClientKey` 
 
 | Tool | Takes | Operations | Answers |
 |---|---|---|---|
-| `create_trade` | `stage`: rfq, quote, order, invoice; `buyer` or `seller`: `ClientKey`, the tenant the other side; `reference?`, `date`, `due_date`, `currency`; `lines`: `[{sku?, description?, quantity, unit_price?}]` | clients list, products list (each SKU), invoices create, invoiceLines create (each line, at positions 1, 2, …) | `Trade` |
-| `change_trade_lines` | `trade` (its number or draft number); `set?`: `[{position, description?, quantity?, unit_price?}]`, `add?`: as `create_trade`'s lines, `remove?`: `[position]` | invoices list, invoiceLines list, invoiceLines patch, create, delete | `Trade` |
-| `update_trade` (was `update_invoice`) | `trade`, `action`: send, revise, accept, decline, void | invoices list, the verb | `Trade` |
-| `search_trades` (was `search_invoices`) | `status?`, `stage?`, `reference?` | invoices list | `[Trade]` |
+| `create_trade` | `stage`: rfq, quote, order, invoice; `buyer` or `seller`: `ClientKey`, the tenant the other side; `reference?`, `date`, `due_date`, `currency`; `lines`: `[{sku?, description?, quantity, unit_price?}]` | clients list, products list (each SKU), trades create, tradeLines create (each line, at positions 1, 2, …) | `TradeSummary` |
+| `change_trade_lines` | `trade` (its number or draft number); `set?`: `[{position, description?, quantity?, unit_price?}]`, `add?`: as `create_trade`'s lines, `remove?`: `[position]` | trades list, tradeLines list, tradeLines patch, create, delete | `TradeSummary` |
+| `update_trade` (was `update_invoice`) | `trade`, `action`: send, revise, accept, decline, void | trades list, the verb | `TradeSummary` |
+| `search_trades` (was `search_invoices`) | `status?`, `stage?`, `reference?` | trades list | `[TradeSummary]` |
 
-A line with a SKU takes the product's name as its description when none is given; a line's price is only what is given (an RFQ has none). Amounts are decimal strings in the trade's currency (`"80.00"`). `record_payment` takes `trade` too and answers `Trade`.
+A line with a SKU takes the product's name as its description when none is given; a line's price is only what is given (an RFQ has none). Amounts are decimal strings in the trade's currency (`"80.00"`). `record_payment` takes `trade` too and answers `TradeSummary`.
 
 ```rust
-/// What a trade tool answers: InvoiceSummary, renamed, with its stage, reference and lines.
-pub struct Trade { number, draft_number, stage, status, reference, date, due_date, total, balance_due, lines: Vec<TradeLine> }
-pub struct TradeLine { position: i32, sku: Option<String>, description: String, quantity: String, unit_price: Option<String>, total: String }
+/// What a trade tool answers, with its stage, reference and lines.
+pub struct TradeSummary { number, draft_number, stage, status, reference, date, due_date, total, balance_due, lines: Vec<TradeLineSummary> }
+pub struct TradeLineSummary { position: i32, sku: Option<String>, description: String, quantity: String, unit_price: Option<String>, total: String }
 ```
 
 ## Decided, not built

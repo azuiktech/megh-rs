@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS billing_taxes (
     PRIMARY KEY (tenant_id, id)
 );
 
-CREATE TABLE IF NOT EXISTS billing_invoices (
+CREATE TABLE IF NOT EXISTS billing_trades (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id BLOB NOT NULL,
     stage TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'invoice' CHECK (stage IN ('rfq', 'quote', 'order', 'invoice', 'receipt')),
@@ -467,17 +467,17 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     deliver_to TEXT,
     PRIMARY KEY (tenant_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_draft_number ON billing_invoices (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_reference ON billing_invoices (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_trades_number ON billing_trades (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_trades_draft_number ON billing_trades (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_owed ON billing_trades (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_buyer ON billing_trades (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_seller ON billing_trades (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_reference ON billing_trades (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS billing_invoice_lines (
+CREATE TABLE IF NOT EXISTS billing_trade_lines (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id BLOB NOT NULL,
-    invoice_id BLOB NOT NULL,
+    trade_id BLOB NOT NULL,
     position INTEGER NOT NULL,
     product_id BLOB,
     service_id BLOB,
@@ -493,16 +493,16 @@ CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     updated_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
     deleted_at TEXT,
     PRIMARY KEY (tenant_id, id),
-    FOREIGN KEY (tenant_id, invoice_id) REFERENCES billing_invoices (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, trade_id) REFERENCES billing_trades (tenant_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, service_id) REFERENCES services (tenant_id, id),
     FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments (tenant_id, id),
     CHECK ((product_id IS NOT NULL) + (service_id IS NOT NULL) <= 1)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_lines_invoice ON billing_invoice_lines (tenant_id, invoice_id, position) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trade_lines_trade ON billing_trade_lines (tenant_id, trade_id, position) WHERE deleted_at IS NULL;
 -- The history of trades and their lines: every state each has been in, with the same columns and a history_id of its
 -- own (a UUID v7, so in the order written). A ledger: rows are added by the changes themselves and never changed or
 -- deleted, and nothing references the trade, so the history outlives it.
-CREATE TABLE IF NOT EXISTS billing_invoice_history (
+CREATE TABLE IF NOT EXISTS billing_trade_history (
     history_id BLOB NOT NULL,
     tenant_id BLOB NOT NULL,
     id BLOB NOT NULL,
@@ -534,12 +534,12 @@ CREATE TABLE IF NOT EXISTS billing_invoice_history (
     deliver_to TEXT,
     PRIMARY KEY (tenant_id, history_id)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_history_trade ON billing_invoice_history (tenant_id, id, history_id);
-CREATE TABLE IF NOT EXISTS billing_invoice_line_history (
+CREATE INDEX IF NOT EXISTS billing_trade_history_trade ON billing_trade_history (tenant_id, id, history_id);
+CREATE TABLE IF NOT EXISTS billing_trade_line_history (
     history_id BLOB NOT NULL,
     tenant_id BLOB NOT NULL,
     id BLOB NOT NULL,
-    invoice_id BLOB NOT NULL,
+    trade_id BLOB NOT NULL,
     position INTEGER NOT NULL,
     product_id BLOB,
     service_id BLOB,
@@ -556,20 +556,20 @@ CREATE TABLE IF NOT EXISTS billing_invoice_line_history (
     deleted_at TEXT,
     PRIMARY KEY (tenant_id, history_id)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_line_history_trade ON billing_invoice_line_history (tenant_id, invoice_id, history_id);
-CREATE TRIGGER IF NOT EXISTS billing_invoice_history_unchanged BEFORE UPDATE ON billing_invoice_history
-    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_history is not changed'); END;
-CREATE TRIGGER IF NOT EXISTS billing_invoice_history_kept BEFORE DELETE ON billing_invoice_history
-    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_history is not changed'); END;
-CREATE TRIGGER IF NOT EXISTS billing_invoice_line_history_unchanged BEFORE UPDATE ON billing_invoice_line_history
-    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_line_history is not changed'); END;
-CREATE TRIGGER IF NOT EXISTS billing_invoice_line_history_kept BEFORE DELETE ON billing_invoice_line_history
-    BEGIN SELECT RAISE(ABORT, 'the history of billing_invoice_line_history is not changed'); END;
+CREATE INDEX IF NOT EXISTS billing_trade_line_history_trade ON billing_trade_line_history (tenant_id, trade_id, history_id);
+CREATE TRIGGER IF NOT EXISTS billing_trade_history_unchanged BEFORE UPDATE ON billing_trade_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_trade_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_trade_history_kept BEFORE DELETE ON billing_trade_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_trade_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_trade_line_history_unchanged BEFORE UPDATE ON billing_trade_line_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_trade_line_history is not changed'); END;
+CREATE TRIGGER IF NOT EXISTS billing_trade_line_history_kept BEFORE DELETE ON billing_trade_line_history
+    BEGIN SELECT RAISE(ABORT, 'the history of billing_trade_line_history is not changed'); END;
 
 CREATE TABLE IF NOT EXISTS billing_payments (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id BLOB NOT NULL,
-    invoice_id BLOB NOT NULL,
+    trade_id BLOB NOT NULL,
     number TEXT,
     date TEXT NOT NULL,
     amount INTEGER NOT NULL CHECK (amount > 0),
@@ -581,15 +581,15 @@ CREATE TABLE IF NOT EXISTS billing_payments (
     updated_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
     deleted_at TEXT,
     PRIMARY KEY (tenant_id, id),
-    FOREIGN KEY (tenant_id, invoice_id) REFERENCES billing_invoices (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, trade_id) REFERENCES billing_trades (tenant_id, id) ON DELETE CASCADE,
     CHECK (refunded >= 0 AND refunded <= amount)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_payments_number ON billing_payments (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_payments_invoice ON billing_payments (tenant_id, invoice_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_payments_trade ON billing_payments (tenant_id, trade_id) WHERE deleted_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS billing_counters (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
-    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment', 'draft')),
+    document TEXT NOT NULL CHECK (document IN ('trade', 'payment', 'draft')),
     scope TEXT NOT NULL,
     next INTEGER NOT NULL CHECK (next >= 2),
     created_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),

@@ -45,7 +45,7 @@ fn app(pool: Db, tenant: Uuid) -> Router {
     let (api, _) = megh::billing::router().split_for_parts();
     let grants = vec![
         Grant::new(format!("tenants:read:{tenant}")),
-        Grant::new("invoices:*"),
+        Grant::new("trades:*"),
     ];
     Router::new()
         .nest("/api/v1", api.layer(from_fn(authorizer)))
@@ -90,20 +90,20 @@ async fn a_trade_is_between_the_tenant_and_a_client_or_a_tenant(pool: Db) {
     let ada = client(&pool, mine, "Ada", None).await;
     let theirs = client(&pool, other, "Bea", None).await;
     let app = app(pool, mine);
-    let invoices = format!("/api/v1/tenants/{mine}/invoices");
+    let trades = format!("/api/v1/tenants/{mine}/trades");
 
-    let (status, to_ada) = call(&app, "POST", &invoices, draft(mine, "client", ada)).await;
+    let (status, to_ada) = call(&app, "POST", &trades, draft(mine, "client", ada)).await;
     assert_eq!(status, StatusCode::OK, "{to_ada}");
     assert_eq!(
         (to_ada["stage"].clone(), to_ada["buyer_kind"].clone(), to_ada["buyer_id"].clone(), to_ada["seller_id"].clone(), to_ada["sent_by"].clone(), to_ada["reference"].clone()),
         (json!("invoice"), json!("client"), json!(ada), json!(mine), Value::Null, json!("")),
-        "an invoice unless told"
+        "a trade unless told"
     );
     assert_eq!((to_ada["kind"].clone(), to_ada["party_id"].clone()), (Value::Null, Value::Null), "buyer and seller replace kind and party");
 
-    let (status, to_tenant) = call(&app, "POST", &invoices, draft(mine, "tenant", other)).await;
+    let (status, to_tenant) = call(&app, "POST", &trades, draft(mine, "tenant", other)).await;
     assert_eq!(status, StatusCode::OK, "{to_tenant}");
-    let (status, from_tenant) = call(&app, "POST", &invoices, bought(mine, "tenant", other)).await;
+    let (status, from_tenant) = call(&app, "POST", &trades, bought(mine, "tenant", other)).await;
     assert_eq!(status, StatusCode::OK, "{from_tenant}");
 
     for (case, body) in [
@@ -117,10 +117,10 @@ async fn a_trade_is_between_the_tenant_and_a_client_or_a_tenant(pool: Db) {
         ("a receipt is not raised", { let mut body = draft(mine, "client", ada); body["stage"] = json!("receipt"); body }),
         ("sent_by is set by sending", { let mut body = draft(mine, "client", ada); body["sent_by"] = json!("seller"); body }),
     ] {
-        assert_eq!(call(&app, "POST", &invoices, body).await.0, StatusCode::BAD_REQUEST, "{case}");
+        assert_eq!(call(&app, "POST", &trades, body).await.0, StatusCode::BAD_REQUEST, "{case}");
     }
 
-    let item = format!("{invoices}/{}", to_ada["id"].as_str().unwrap());
+    let item = format!("{trades}/{}", to_ada["id"].as_str().unwrap());
     for (field, value) in [
         ("buyer_id", json!(other)),
         ("buyer_kind", json!("tenant")),
@@ -137,7 +137,7 @@ async fn a_purchase_order_is_a_trade_the_tenant_buys_at_the_order_stage(pool: Db
     let mine = tenant(&pool, "Salon").await;
     let wholesaler = client(&pool, mine, "Colour Wholesale", Some("supplier")).await;
     let app = app(pool, mine);
-    let invoices = format!("/api/v1/tenants/{mine}/invoices");
+    let trades = format!("/api/v1/tenants/{mine}/trades");
     let address = json!({
         "line_1": "333 Bush Street", "line_2": null, "city": "San Francisco",
         "region": "CA", "postal_code": "94104", "country": "US"
@@ -148,17 +148,17 @@ async fn a_purchase_order_is_a_trade_the_tenant_buys_at_the_order_stage(pool: Db
     order["reference"] = json!("PO-1001");
     order["delivery_date"] = json!("2026-11-02");
     order["deliver_to"] = address.clone();
-    let (status, po) = call(&app, "POST", &invoices, order).await;
+    let (status, po) = call(&app, "POST", &trades, order).await;
     assert_eq!(status, StatusCode::OK, "{po}");
     assert_eq!(
         (po["stage"].clone(), po["status"].clone(), po["buyer_id"].clone(), po["reference"].clone(), po["delivery_date"].clone(), po["deliver_to"].clone()),
         (json!("order"), json!("draft"), json!(mine), json!("PO-1001"), json!("2026-11-02"), address)
     );
 
-    let item = format!("{invoices}/{}", po["id"].as_str().unwrap());
+    let item = format!("{trades}/{}", po["id"].as_str().unwrap());
     let (status, billed) = call(&app, "PATCH", &item, json!({"reference": "WH-77"})).await;
     assert_eq!((status, billed["reference"].clone()), (StatusCode::OK, json!("WH-77")), "the reference changes while a draft");
-    let orders = format!("{invoices}?filter=stage%20%3D%20%22order%22");
+    let orders = format!("{trades}?filter=stage%20%3D%20%22order%22");
     let (_, page) = call(&app, "GET", &orders, Value::Null).await;
     assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
 }

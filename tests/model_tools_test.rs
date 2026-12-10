@@ -262,7 +262,7 @@ async fn find_client_answers_the_clients_named(pool: Db) {
 
     let (status, found, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "ada@example.com"}})).await;
     assert_eq!(status, StatusCode::OK, "{found}");
-    assert_eq!(found, json!([{"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+919800000001"}]));
+    assert_eq!(found, json!([{"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+919800000001", "attributes": {}}]));
     let (status, nobody, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "nobody@example.com"}})).await;
     assert_eq!((status, nobody), (StatusCode::OK, json!([])));
 }
@@ -273,13 +273,13 @@ async fn save_client_changes_the_one_match_or_creates_one(pool: Db) {
 
     let (status, saved, _) = clinic.tool("save_client", json!({"client": ada(), "changes": {"email": "ada@new.example"}})).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(saved, json!({"first_name": "Ada", "last_name": "Lovelace", "email": "ada@new.example", "phone": "+919800000001"}));
+    assert_eq!(saved, json!({"first_name": "Ada", "last_name": "Lovelace", "email": "ada@new.example", "phone": "+919800000001", "attributes": {}}));
     assert_eq!(clinic.plain("GET", "clients").await["items"].as_array().unwrap().len(), 1, "changed, not added");
 
     let bea = json!({"first_name": "Bea", "phone": "+919800000002"});
     let (status, created, _) = clinic.tool("save_client", json!({"client": bea, "changes": {"last_name": "Shaw"}})).await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created, json!({"first_name": "Bea", "last_name": "Shaw", "phone": "+919800000002"}), "empty values left out");
+    assert_eq!(created, json!({"first_name": "Bea", "last_name": "Shaw", "phone": "+919800000002", "attributes": {}}), "empty values left out, attributes always there");
     assert_eq!(clinic.plain("GET", "clients").await["items"].as_array().unwrap().len(), 2);
 }
 
@@ -302,8 +302,8 @@ async fn client_identity_is_the_tenants_preference(pool: Db) {
 dual!(search_catalog_finds_products_and_services);
 async fn search_catalog_finds_products_and_services(pool: Db) {
     let clinic = Clinic::new(pool).await;
-    let oil = json!({"kind": "product", "name": "Lavender oil", "price": "12.00 USD", "sku": "OIL-01", "on_hand": "0", "description": ""});
-    let float = json!({"kind": "service", "name": "Float", "price": "50.00 USD", "duration": "60m", "description": ""});
+    let oil = json!({"kind": "product", "name": "Lavender oil", "price": "12.00 USD", "sku": "OIL-01", "on_hand": "0", "description": "", "attributes": {}});
+    let float = json!({"kind": "service", "name": "Float", "price": "50.00 USD", "duration": "60m", "description": "", "attributes": {}});
 
     let (status, all, _) = clinic.tool("search_catalog", json!({})).await;
     assert_eq!((status, all), (StatusCode::OK, json!([oil.clone(), float.clone()])), "products, then services");
@@ -340,7 +340,7 @@ async fn update_trade_sends_a_draft_named_by_its_draft_number(pool: Db) {
     let (status, sent, _) = clinic.tool("update_trade", json!({"trade": "D-2026-0001", "action": "send"})).await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     let line = json!({"position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": "80.00 USD", "total": "120.00 USD"});
-    let expected = json!({"number": "INV-2026-0001", "draft_number": "D-2026-0001", "stage": "invoice", "status": "sent", "sent_by": "seller", "date": "2026-10-22", "due_date": "2026-11-21", "total": "120.00 USD", "balance_due": "120.00 USD", "lines": [line]});
+    let expected = json!({"number": "INV-2026-0001", "draft_number": "D-2026-0001", "stage": "invoice", "status": "sent", "sent_by": "seller", "date": "2026-10-22", "due_date": "2026-11-21", "total": "120.00 USD", "balance_due": "120.00 USD", "lines": [line], "attributes": {}});
     assert_eq!(sent, expected, "an empty reference and a line without a SKU leave them out");
 
     let (status, voided, _) = clinic.tool("update_trade", json!({"trade": "INV-2026-0001", "action": "void"})).await;
@@ -373,7 +373,7 @@ async fn search_trades_by_status(pool: Db) {
     let (status, drafts, _) = clinic.tool("search_trades", json!({"status": "draft"})).await;
     assert_eq!(status, StatusCode::OK);
     let line = json!({"position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": "80.00 USD", "total": "0.00 USD"});
-    let expected = json!([{"draft_number": "D-2026-0002", "stage": "invoice", "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "total": "0.00 USD", "balance_due": "0.00 USD", "lines": [line]}]);
+    let expected = json!([{"draft_number": "D-2026-0002", "stage": "invoice", "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "total": "0.00 USD", "balance_due": "0.00 USD", "lines": [line], "attributes": {}}]);
     assert_eq!(drafts, expected, "no number yet, left out");
 }
 
@@ -464,6 +464,40 @@ async fn a_purchase_goes_from_rfq_to_invoice_through_the_tools(pool: Db) {
     assert_eq!(by_reference.as_array().unwrap().len(), 1, "{by_reference}");
     let (_, orders, _) = clinic.tool("search_trades", json!({"stage": "order"})).await;
     assert_eq!(orders, json!([]), "it is a trade now");
+}
+
+// --- Attributes ---
+
+dual!(every_answer_carries_the_attributes_stored);
+async fn every_answer_carries_the_attributes_stored(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let tagged = json!({"tag": "vip"});
+    let client = clinic.plain("GET", "clients").await["items"][0]["id"].as_str().unwrap().to_string();
+    tag(&clinic, format!("clients/{client}")).await;
+    let product = clinic.plain("GET", "products").await["items"][0]["id"].as_str().unwrap().to_string();
+    tag(&clinic, format!("products/{product}")).await;
+
+    let (_, found, _) = clinic.tool("find_client", json!({"client": ada()})).await;
+    assert_eq!(found[0]["attributes"], tagged, "{found}");
+    let (_, catalog, _) = clinic.tool("search_catalog", json!({})).await;
+    assert_eq!(catalog.as_array().unwrap().iter().map(|entry| entry["attributes"].clone()).collect::<Vec<_>>(), [tagged.clone(), json!({})], "the product tagged, the service not: {catalog}");
+
+    let (_, booked, _) = clinic.book(ada(), &at(monday(), "09:00"), &at(monday(), "12:00")).await;
+    assert_eq!(booked["attributes"], json!({}), "always there: {booked}");
+    let id = clinic.appointments().await[0]["id"].as_str().unwrap().to_string();
+    tag(&clinic, format!("appointments/{id}")).await;
+    let (_, searched, _) = clinic.tool("search_appointments", json!({"client": ada()})).await;
+    assert_eq!(searched[0]["attributes"], tagged, "{searched}");
+
+    let trade = clinic.draft().await;
+    tag(&clinic, format!("trades/{}", trade["id"].as_str().unwrap())).await;
+    let (_, trades, _) = clinic.tool("search_trades", json!({})).await;
+    assert_eq!(trades[0]["attributes"], tagged, "{trades}");
+}
+
+async fn tag(clinic: &Clinic, path: String) {
+    let (status, tagged, _) = call(&clinic.app, "PATCH", &format!("/api/v1/tenants/{}/{path}", clinic.tenant), json!({"attributes": {"tag": "vip"}})).await;
+    assert_eq!(status, StatusCode::OK, "{tagged}");
 }
 
 // --- Binding and names ---

@@ -63,13 +63,13 @@ fn one<T>(page: Page<T>) -> ApiResult<T>;          // none: 404; several: 409 li
 | Tool | Takes | Operations | Answers |
 |---|---|---|---|
 | `find_open_times` | `service`, `from`, `to` | services list, slots:search | `[{starts_at, ends_at}]`, up to 10 |
-| `book_appointment` | `client`, `service`, `from`, `to`, `payment_method` | clients list, services list, slots:search, reservations hold, appointments create | `Booked {starts_at, ends_at, status}` |
+| `book_appointment` | `client`, `service`, `from`, `to`, `payment_method` | clients list, services list, slots:search, reservations hold, appointments create | `Booked {starts_at, ends_at, status, attributes}` |
 | `reschedule_appointment` | `client`, `starts_at`, `from`, `to` | clients list, appointments list, slots:search, appointments patch | `Booked` |
 | `update_appointment` | `client`, `starts_at`, `status`: confirmed, completed, cancelled | clients list, appointments list, `:confirm` / `:complete` / delete | `Booked` |
 | `search_appointments` | `client`, `from?`, `to?` | clients list, appointments list | `[Booked]` |
-| `find_client` | `client` | clients list | `[{first_name, last_name, email, phone}]` |
-| `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone}` |
-| `search_catalog` | `kind?`: product, service; `sku?` (products only), `name?` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description}]`: products, then services; a service's duration is its steps together, such as `45m` |
+| `find_client` | `client` | clients list | `[{first_name, last_name, email, phone, attributes}]` |
+| `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone, attributes}` |
+| `search_catalog` | `kind?`: product, service; `sku?` (products only), `name?` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description, attributes}]`: products, then services; a service's duration is its steps together, such as `45m` |
 | `record_payment` | `trade` (its number or draft number), `amount`, `method` | trades list, payments create, trades get | `TradeSummary` |
 
 The tenant's client identity (`src/tenant/model.rs`, a `client_identity` JSON column on `tenants`; none set is the default):
@@ -99,7 +99,7 @@ A line with a SKU takes the product's name as its description when none is given
 
 ```rust
 /// What a trade tool answers, with its stage, reference and lines.
-pub struct TradeSummary { number, draft_number, stage, status, sent_by: Option<Side>, reference, date, due_date, total, balance_due, lines: Vec<TradeLineSummary> }
+pub struct TradeSummary { number, draft_number, stage, status, sent_by: Option<Side>, reference, date, due_date, total, balance_due, lines: Vec<TradeLineSummary>, attributes }
 pub struct TradeLineSummary { position: i32, sku: Option<String>, description: String, quantity: String, unit_price: Option<String>, total: String }
 ```
 

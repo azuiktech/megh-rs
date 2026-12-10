@@ -14,6 +14,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::{ClientKey, is, listing, micros, money, one, request, the_client};
+use crate::booking::value::Attributes;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key};
 use crate::billing::ids::Formats;
 use crate::billing::trade::{self, Action, Side, Trade, TradeStatus, Stage, Verb};
@@ -39,6 +40,8 @@ pub struct TradeSummary {
     pub total: String,
     pub balance_due: String,
     pub lines: Vec<TradeLineSummary>,
+    #[schema(value_type = Object)]
+    pub attributes: Attributes,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -228,6 +231,7 @@ pub(super) async fn trade_of(ctx: &AppContext, trade: Trade) -> ApiResult<TradeS
         total: money(trade.total, &trade.currency),
         balance_due: money(trade.balance_due, &trade.currency),
         lines,
+        attributes: trade.attributes,
     })
 }
 

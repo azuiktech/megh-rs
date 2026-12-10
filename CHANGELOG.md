@@ -10,6 +10,7 @@ Format:
 ```
 
 ## 2026-12-10
+- Model tools: every answer for a client, appointment, product, service or trade carries its `attributes`, `{}` when empty (PR #NNN, issue #358)
 - Model tools: `search_catalog` replaces `search_products` and finds services as well as products; a trade's answer says who sent it last (`sent_by`) (PR #357, issue #356)
 - Rename invoice to trade: `Trade`, `TradeLine`, `TradeStatus`, `billing::trade`; tables `billing_trades`, `billing_trade_lines` and their history; `trade_id`; paths `/trades`, `/tradeLines`, `/tradeHistory`, `/tradeLineHistory`; `Formats::trade`, counter `trade`. The `invoice` stage keeps its name; model answers are `TradeSummary` (PR #355, issue #354)
 - Model trade tools: `create_trade`, `change_trade_lines`; `update_invoice` and `search_invoices` renamed `update_trade` (with `revise`) and `search_trades` (by stage and reference); answers carry stage, reference and lines (PR #353, issue #352)

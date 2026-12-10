@@ -84,7 +84,8 @@ async fn search_catalog(State(ctx): State<AppContext>, Input(search): Input<Sear
 async fn products_of(ctx: &AppContext, search: &SearchCatalog) -> ApiResult<Vec<CatalogEntry>> {
     let (Some(Kind::Product) | None) = search.kind else { return Ok(vec![]) };
     let named = [search.sku.clone().map(|sku| is("sku", sku)), search.name.clone().map(|name| is("name", name))];
-    let found = product::list(State(ctx.clone()), Input(listing(search.tenant_id, &named.into_iter().flatten().collect::<Vec<_>>().join(" AND "))?)).await?.items;
+    let filter = named.into_iter().flatten().collect::<Vec<_>>().join(" AND ");
+    let found = product::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
     futures_util::future::try_join_all(found.into_iter().map(|product| product_entry(ctx, product))).await
 }
 

@@ -139,11 +139,11 @@ async fn book_appointment(State(ctx): State<AppContext>, Input(book): Input<Book
 /// Move the client's appointment that starts at `starts_at` to the first open time between `from` and `to`.
 #[utoipa::path(post, path = "/tenants/{tenant_id}/tools/reschedule_appointment", tag = "appointments", params(("tenant_id" = Uuid, Path)),
     request_body = RescheduleAppointment, responses((status = 200, body = Booked), (status = 400), (status = 404), (status = 409)))]
-async fn reschedule_appointment(State(ctx): State<AppContext>, Input(move_): Input<RescheduleAppointment>) -> ApiResult<Json<Booked>> {
-    let current = the_appointment(&ctx, move_.tenant_id, &move_.client, move_.starts_at).await?;
-    let placed = first_open(&ctx, move_.tenant_id, current.client_id, current.service_id, (move_.from, move_.to)).await?;
-    let changes = Changes { key: Key::from((move_.tenant_id, current.id)), changes: moved(&placed) };
-    appointment::patch(State(ctx), Input(changes)).await.map(|moved| shown(moved, move_.from.offset()))
+async fn reschedule_appointment(State(ctx): State<AppContext>, Input(reschedule): Input<RescheduleAppointment>) -> ApiResult<Json<Booked>> {
+    let current = the_appointment(&ctx, reschedule.tenant_id, &reschedule.client, reschedule.starts_at).await?;
+    let placed = first_open(&ctx, reschedule.tenant_id, current.client_id, current.service_id, (reschedule.from, reschedule.to)).await?;
+    let changes = Changes { key: Key::from((reschedule.tenant_id, current.id)), changes: moved(&placed) };
+    appointment::patch(State(ctx), Input(changes)).await.map(|moved| shown(moved, reschedule.from.offset()))
 }
 
 /// Confirm, complete or cancel the client's appointment that starts at `starts_at`.

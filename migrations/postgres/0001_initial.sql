@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS tenants (
     mobile_phone TEXT,
     address JSONB,
     timezone TEXT NOT NULL DEFAULT 'UTC',
+    -- Which client fields name one client for the model tools: field sets tried in order; NULL is the default.
+    client_identity JSONB,
     sub_status TEXT DEFAULT 'trialing',
     trial_ends_at TIMESTAMPTZ,
     plan_id UUID,
@@ -510,6 +512,7 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     seller_id UUID NOT NULL,
     seller_kind TEXT NOT NULL CHECK (seller_kind IN ('client', 'tenant')),
     number TEXT,
+    draft_number TEXT,
     date DATE NOT NULL,
     due_date DATE NOT NULL,
     currency TEXT NOT NULL CHECK (char_length(currency) = 3),
@@ -530,6 +533,7 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     PRIMARY KEY (tenant_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_draft_number ON billing_invoices (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
@@ -575,6 +579,7 @@ CREATE TABLE IF NOT EXISTS billing_invoice_history (
     seller_id UUID NOT NULL,
     seller_kind TEXT NOT NULL,
     number TEXT,
+    draft_number TEXT,
     date DATE NOT NULL,
     due_date DATE NOT NULL,
     currency TEXT NOT NULL,
@@ -653,7 +658,7 @@ CREATE INDEX IF NOT EXISTS billing_payments_invoice ON billing_payments (tenant_
 -- part of the id, so a new year starts again at 1). `next` is the next number plus one, as the first one given is 1.
 CREATE TABLE IF NOT EXISTS billing_counters (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
-    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment')),
+    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment', 'draft')),
     scope TEXT NOT NULL,
     next BIGINT NOT NULL CHECK (next >= 2),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

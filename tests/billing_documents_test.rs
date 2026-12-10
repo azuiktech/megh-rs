@@ -55,6 +55,7 @@ fn invoice(tenant: Uuid, customer: Uuid) -> Invoice {
         seller_id: tenant,
         seller_kind: PartyKind::Tenant,
         number: None,
+        draft_number: None,
         status: InvoiceStatus::Draft,
         date: day(),
         due_date: day(),

@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS tenants (
     mobile_phone TEXT,
     address TEXT,
     timezone TEXT NOT NULL ON CONFLICT REPLACE DEFAULT 'UTC',
+    -- Which client fields name one client for the model tools: field sets tried in order; NULL is the default.
+    client_identity TEXT,
     sub_status TEXT DEFAULT 'trialing',
     trial_ends_at TEXT,
     plan_id BLOB,
@@ -445,6 +447,7 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     seller_id BLOB NOT NULL,
     seller_kind TEXT NOT NULL CHECK (seller_kind IN ('client', 'tenant')),
     number TEXT,
+    draft_number TEXT,
     date TEXT NOT NULL,
     due_date TEXT NOT NULL,
     currency TEXT NOT NULL CHECK (length(currency) = 3),
@@ -465,6 +468,7 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     PRIMARY KEY (tenant_id, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_draft_number ON billing_invoices (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
@@ -510,6 +514,7 @@ CREATE TABLE IF NOT EXISTS billing_invoice_history (
     seller_id BLOB NOT NULL,
     seller_kind TEXT NOT NULL,
     number TEXT,
+    draft_number TEXT,
     date TEXT NOT NULL,
     due_date TEXT NOT NULL,
     currency TEXT NOT NULL,
@@ -584,7 +589,7 @@ CREATE INDEX IF NOT EXISTS billing_payments_invoice ON billing_payments (tenant_
 
 CREATE TABLE IF NOT EXISTS billing_counters (
     tenant_id BLOB NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
-    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment')),
+    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment', 'draft')),
     scope TEXT NOT NULL,
     next INTEGER NOT NULL CHECK (next >= 2),
     created_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),

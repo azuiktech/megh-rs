@@ -6,6 +6,7 @@ pub mod billing;
 pub mod booking;
 pub mod event;
 pub mod messaging;
+pub mod model;
 pub mod money;
 pub mod tenant;
 mod soft_delete;

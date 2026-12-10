@@ -30,7 +30,7 @@ async fn tenant_tables_have_their_columns(pool: Db) {
     const TS: &str = "timestamp with time zone";
     assert_eq!(
         columns(&pool, "tenants").await,
-        format!("address:jsonb,created_at:{TS},created_by:uuid,description:text,email:text,home_phone:text,id:uuid,mobile_phone:text,name:text,plan_id:uuid,sub_status:text,timezone:text,trial_ends_at:{TS},updated_at:{TS},work_phone:text")
+        format!("address:jsonb,client_identity:jsonb,created_at:{TS},created_by:uuid,description:text,email:text,home_phone:text,id:uuid,mobile_phone:text,name:text,plan_id:uuid,sub_status:text,timezone:text,trial_ends_at:{TS},updated_at:{TS},work_phone:text")
     );
     assert_eq!(
         columns(&pool, "tenant_members").await,

@@ -68,7 +68,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<Client>))),
 )]
-async fn list(
+pub(crate) async fn list(
     State(ctx): State<AppContext>,
     Input(request): Input<ListRequest>,
 ) -> ApiResult<Page<Client>> {
@@ -94,7 +94,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = Client,
     responses((status = 200, body = inline(Client))),
 )]
-async fn create(
+pub(crate) async fn create(
     State(ctx): State<AppContext>,
     Input(client): Input<Client>,
 ) -> ApiResult<Client> {
@@ -125,7 +125,7 @@ async fn replace(
     request_body(content = Client, description = "Only the fields to change; null clears a field; a column is replaced, never merged into."),
     responses((status = 200, body = inline(Client)), (status = 404)),
 )]
-async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Client> {
+pub(crate) async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Client> {
     crud::patch::<Client>(&ctx.pool, body, None).await
 }
 

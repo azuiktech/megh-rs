@@ -100,7 +100,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = Payment,
     responses((status = 200, body = inline(Payment)), (status = 400), (status = 409)),
 )]
-async fn create(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(data): Input<Payment>) -> ApiResult<Payment> {
+pub(crate) async fn create(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(data): Input<Payment>) -> ApiResult<Payment> {
     balance::record(&ctx.pool, &formats, data).await
 }
 

@@ -66,13 +66,13 @@ pub(super) async fn ensure_on_hand(
 
 /// The custom method on a product; the path segment is `:stock`.
 #[derive(Debug, Clone, Copy, Deserialize)]
-enum Verb {
+pub(crate) enum Verb {
     #[serde(rename = ":stock")]
     Stock,
 }
 
 #[derive(Debug, Deserialize, Validate)]
-struct OfProduct {
+pub(crate) struct OfProduct {
     #[serde(flatten)]
     key: Key,
     #[serde(rename = "verb")]
@@ -131,7 +131,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path, description = "The product")),
     responses((status = 200, body = inline(Stock)), (status = 404, description = "The tenant holds none of it.")),
 )]
-async fn of_product(
+pub(crate) async fn of_product(
     State(ctx): State<AppContext>,
     Input(OfProduct { key, .. }): Input<OfProduct>,
 ) -> ApiResult<Stock> {

@@ -1,0 +1,389 @@
+//! Specification: docs/TPD-model-tools.md (issue #349). `megh::model::router()`: tools that project one request onto
+//! existing operations; no id in or out; a client named by the tenant's client identity; an invoice by its number or
+//! draft number; each tool named as its function.
+
+#[macro_use]
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::middleware::from_fn;
+use axum::{Extension, Router};
+use chrono::{Datelike, Duration, Local, NaiveDate};
+use megh::auth::rest::AppContext;
+use megh::billing::ids::{Formats, Middle, Numbering};
+use megh::tenant::model::{ClientField, ClientIdentity, set_client_identity};
+use megh::{Db, Grant, authorizer};
+use serde_json::{Value, json};
+use tower::util::MapRequestLayer;
+use tower::{Layer, ServiceExt};
+use utoipa_axum::router::OpenApiRouter;
+use uuid::Uuid;
+
+/// Open Monday and Wednesday, India time.
+const MON_WED: &str = "DTSTART;TZID=Asia/Kolkata:20261023T000000\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE";
+
+/// A Monday at least a week ahead.
+fn monday() -> NaiveDate {
+    let today = Local::now().date_naive();
+    today + Duration::days(14 - i64::from(today.weekday().num_days_from_monday()))
+}
+
+/// `time` on `day`, India time.
+fn at(day: NaiveDate, time: &str) -> String {
+    format!("{day}T{time}:00+05:30")
+}
+
+fn same_instant(left: &Value, right: &str) -> bool {
+    let parse = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    parse(left.as_str().unwrap_or_default()) == parse(right)
+}
+
+fn app(pool: Db) -> Router {
+    let (plain, _) = OpenApiRouter::new().merge(megh::booking::router()).merge(megh::billing::router()).split_for_parts();
+    let (model, _) = megh::model::router().split_for_parts();
+    Router::new()
+        .nest("/api/v1", plain.layer(from_fn(authorizer)))
+        .nest("/api/v1/model", model.layer(from_fn(authorizer)))
+        .layer(Extension(vec![Grant::new("*")]))
+        .layer(Extension(Formats::new(Numbering::new("INV", "-", Middle::Year, 4).unwrap(), Numbering::new("PAY", "-", Middle::None, 4).unwrap())))
+        .with_state(AppContext { pool })
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value, String) {
+    let request = Request::builder().method(method).uri(uri);
+    let request = match body {
+        Value::Null => request.body(Body::empty()),
+        body => request.header("content-type", "application/json").body(Body::from(body.to_string())),
+    };
+    let service = MapRequestLayer::new(megh::booking::rewrite_aip_136).layer(app.clone());
+    let response = service.oneshot(request.unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null), text)
+}
+
+/// Every UUID in `text`.
+fn ids(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_hexdigit() || c == '-')).filter(|word| Uuid::parse_str(word).is_ok()).map(String::from).collect()
+}
+
+/// A clinic open Monday and Wednesday 9:00–16:00 India time: one room, a one-hour service, one product, one client.
+struct Clinic {
+    app: Router,
+    tenant: Uuid,
+}
+
+const ADA: &str = r#"{"first_name": "Ada", "phone": "+919800000001"}"#;
+
+fn ada() -> Value {
+    serde_json::from_str(ADA).unwrap()
+}
+
+impl Clinic {
+    async fn new(pool: Db) -> Self {
+        let tenant: Uuid = Db::query_scalar("INSERT INTO tenants (name, timezone) VALUES ('Clinic', 'Asia/Kolkata') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let clinic = Clinic { app: app(pool), tenant };
+        clinic.post("resources", json!({"name": "Room 1", "role": "pod"})).await;
+        clinic.post("services", json!({"name": "Float", "steps": [{"duration": "PT1H"}], "price": 50000000, "currency": "USD"})).await;
+        clinic.post("products", json!({"sku": "OIL-01", "name": "Lavender oil", "unit": "bottle", "price": 12000000, "currency": "USD"})).await;
+        clinic.post("clients", json!({"first_name": "Ada", "last_name": "Lovelace", "name": "Ada Lovelace", "email": "ada@example.com", "mobile_phone": "+919800000001", "birth_date": "1990-12-10"})).await;
+        clinic.post("schedules", json!({"name": "Clinic hours", "recurrence": MON_WED, "starts_at": "09:00:00", "ends_at": "16:00:00"})).await;
+        clinic
+    }
+
+    /// Creates a row through the plain routes and answers it.
+    async fn post(&self, path: &str, body: Value) -> Value {
+        let (status, saved, _) = call(&self.app, "POST", &format!("/api/v1/tenants/{}/{path}", self.tenant), body).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        saved
+    }
+
+    async fn plain(&self, method: &str, path: &str) -> Value {
+        let (status, got, _) = call(&self.app, method, &format!("/api/v1/tenants/{}/{path}", self.tenant), Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{got}");
+        got
+    }
+
+    /// Calls a tool; no answer carries an id.
+    async fn tool(&self, name: &str, body: Value) -> (StatusCode, Value, String) {
+        let (status, got, text) = call(&self.app, "POST", &format!("/api/v1/model/tenants/{}/tools/{name}", self.tenant), body).await;
+        assert_eq!(ids(&text), Vec::<String>::new(), "{name} answers no id: {text}");
+        (status, got, text)
+    }
+
+    async fn book(&self, client: Value, from: &str, to: &str) -> (StatusCode, Value, String) {
+        self.tool("book_appointment", json!({"client": client, "service": "Float", "from": from, "to": to, "payment_method": "card"})).await
+    }
+
+    /// The appointments stored, through the plain routes.
+    async fn appointments(&self) -> Vec<Value> {
+        self.plain("GET", "appointments").await["items"].as_array().unwrap().clone()
+    }
+
+    /// A draft invoice from the clinic to Ada, of 1.5 × 80.00 USD.
+    async fn draft(&self) -> Value {
+        let ada = self.plain("GET", "clients").await["items"][0]["id"].clone();
+        let invoice = self.post("invoices", json!({"seller_kind": "tenant", "seller_id": self.tenant, "buyer_kind": "client", "buyer_id": ada, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD"})).await;
+        self.post("invoiceLines", json!({"invoice_id": invoice["id"], "position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": 80000000})).await;
+        invoice
+    }
+}
+
+// --- Booking ---
+
+dual!(find_open_times_answers_the_open_times_of_a_service_named);
+async fn find_open_times_answers_the_open_times_of_a_service_named(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let day = monday();
+
+    let (status, open, _) = clinic.tool("find_open_times", json!({"service": "Float", "from": at(day, "09:00"), "to": at(day, "11:00")})).await;
+    assert_eq!(status, StatusCode::OK, "{open}");
+    let open = open.as_array().unwrap();
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!(same_instant(&open[0]["starts_at"], &at(day, "09:00")) && same_instant(&open[0]["ends_at"], &at(day, "10:00")), "{open:?}");
+    assert!(same_instant(&open[1]["starts_at"], &at(day, "10:00")), "{open:?}");
+
+    let (status, all, _) = clinic.tool("find_open_times", json!({"service": "Float", "from": at(day, "09:00"), "to": at(day + Duration::days(2), "16:00")})).await;
+    assert_eq!((status, all.as_array().unwrap().len()), (StatusCode::OK, 10), "up to 10: {all}");
+
+    let (status, _, text) = clinic.tool("find_open_times", json!({"service": "Massage", "from": at(day, "09:00"), "to": at(day, "11:00")})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+}
+
+dual!(book_appointment_books_the_client_named_at_the_first_open_time);
+async fn book_appointment_books_the_client_named_at_the_first_open_time(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let day = monday();
+
+    let (status, booked, _) = clinic.book(ada(), &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::OK, "{booked}");
+    assert!(same_instant(&booked["starts_at"], &at(day, "09:00")) && same_instant(&booked["ends_at"], &at(day, "10:00")), "{booked}");
+    assert_eq!(booked["status"], "booked");
+
+    let by_email = json!({"first_name": "Ada", "email": "ada@example.com"});
+    let (status, next, _) = clinic.book(by_email, &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::OK, "the second field set of the default identity: {next}");
+    assert!(same_instant(&next["starts_at"], &at(day, "10:00")), "the room is taken until 10:00: {next}");
+    assert_eq!(clinic.appointments().await.len(), 2);
+}
+
+dual!(book_appointment_changes_nothing_unless_exactly_one_client_matches);
+async fn book_appointment_changes_nothing_unless_exactly_one_client_matches(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let day = monday();
+
+    let (status, _, text) = clinic.book(json!({"first_name": "Ada"}), &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "no field set of the identity is given: {text}");
+    let (status, _, text) = clinic.book(json!({"first_name": "Bea", "phone": "+919800000009"}), &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+
+    clinic.post("clients", json!({"first_name": "Ada", "last_name": "Byron", "name": "Ada Byron", "mobile_phone": "+919800000001"})).await;
+    let (status, _, text) = clinic.book(ada(), &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "two clients match: {text}");
+    assert!(text.contains("Lovelace") && text.contains("Byron"), "the candidates are listed: {text}");
+    assert_eq!(clinic.appointments().await, Vec::<Value>::new(), "nothing booked");
+}
+
+dual!(book_appointment_with_no_open_time_is_a_conflict);
+async fn book_appointment_with_no_open_time_is_a_conflict(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let tuesday = monday() + Duration::days(1);
+
+    let (status, _, text) = clinic.book(ada(), &at(tuesday, "09:00"), &at(tuesday, "12:00")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "closed on Tuesday: {text}");
+    assert_eq!(clinic.appointments().await, Vec::<Value>::new());
+}
+
+dual!(reschedule_appointment_moves_the_appointment_named_by_client_and_start);
+async fn reschedule_appointment_moves_the_appointment_named_by_client_and_start(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let (monday, wednesday) = (monday(), monday() + Duration::days(2));
+    clinic.book(ada(), &at(monday, "09:00"), &at(monday, "12:00")).await;
+
+    let body = json!({"client": ada(), "starts_at": at(monday, "09:00"), "from": at(wednesday, "13:00"), "to": at(wednesday, "16:00")});
+    let (status, moved, _) = clinic.tool("reschedule_appointment", body).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert!(same_instant(&moved["starts_at"], &at(wednesday, "13:00")) && same_instant(&moved["ends_at"], &at(wednesday, "14:00")), "{moved}");
+    let stored = clinic.appointments().await;
+    assert_eq!(stored.len(), 1, "the same appointment, moved");
+    assert!(same_instant(&stored[0]["starts_at"], &at(wednesday, "13:00")), "{stored:?}");
+
+    let again = json!({"client": ada(), "starts_at": at(monday, "09:00"), "from": at(wednesday, "09:00"), "to": at(wednesday, "12:00")});
+    let (status, _, text) = clinic.tool("reschedule_appointment", again).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "no appointment starts there now: {text}");
+}
+
+dual!(update_appointment_confirms_completes_and_cancels);
+async fn update_appointment_confirms_completes_and_cancels(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let day = monday();
+    clinic.book(ada(), &at(day, "09:00"), &at(day, "12:00")).await;
+    let named = |status: &str| json!({"client": ada(), "starts_at": at(day, "09:00"), "status": status});
+
+    let (status, confirmed, _) = clinic.tool("update_appointment", named("confirmed")).await;
+    assert_eq!((status, confirmed["status"].clone()), (StatusCode::OK, json!("confirmed")), "{confirmed}");
+    let (status, completed, _) = clinic.tool("update_appointment", named("completed")).await;
+    assert_eq!((status, completed["status"].clone()), (StatusCode::OK, json!("completed")), "{completed}");
+    assert_eq!(clinic.appointments().await[0]["status"], "completed");
+
+    clinic.book(ada(), &at(day, "13:00"), &at(day, "16:00")).await;
+    let afternoon = json!({"client": ada(), "starts_at": at(day, "13:00"), "status": "cancelled"});
+    let (status, cancelled, _) = clinic.tool("update_appointment", afternoon).await;
+    assert_eq!((status, cancelled["status"].clone()), (StatusCode::OK, json!("cancelled")), "{cancelled}");
+}
+
+dual!(search_appointments_by_client_and_time);
+async fn search_appointments_by_client_and_time(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let (monday, wednesday) = (monday(), monday() + Duration::days(2));
+    clinic.book(ada(), &at(monday, "09:00"), &at(monday, "12:00")).await;
+    clinic.book(ada(), &at(wednesday, "09:00"), &at(wednesday, "12:00")).await;
+
+    let (status, all, _) = clinic.tool("search_appointments", json!({"client": ada()})).await;
+    assert_eq!((status, all.as_array().unwrap().len()), (StatusCode::OK, 2), "{all}");
+    let (status, wednesday_only, _) = clinic.tool("search_appointments", json!({"client": ada(), "from": at(wednesday, "00:00"), "to": at(wednesday, "23:00")})).await;
+    assert_eq!(status, StatusCode::OK);
+    let found = wednesday_only.as_array().unwrap();
+    assert_eq!(found.len(), 1, "{wednesday_only}");
+    assert!(same_instant(&found[0]["starts_at"], &at(wednesday, "09:00")), "{wednesday_only}");
+}
+
+// --- Clients ---
+
+dual!(find_client_answers_the_clients_named);
+async fn find_client_answers_the_clients_named(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    clinic.post("clients", json!({"first_name": "Bo", "last_name": "Kim", "name": "Bo Kim"})).await;
+
+    let (status, found, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "ada@example.com"}})).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found, json!([{"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+919800000001"}]));
+    let (status, nobody, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "nobody@example.com"}})).await;
+    assert_eq!((status, nobody), (StatusCode::OK, json!([])));
+}
+
+dual!(save_client_changes_the_one_match_or_creates_one);
+async fn save_client_changes_the_one_match_or_creates_one(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+
+    let (status, saved, _) = clinic.tool("save_client", json!({"client": ada(), "changes": {"email": "ada@new.example"}})).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved, json!({"first_name": "Ada", "last_name": "Lovelace", "email": "ada@new.example", "phone": "+919800000001"}));
+    assert_eq!(clinic.plain("GET", "clients").await["items"].as_array().unwrap().len(), 1, "changed, not added");
+
+    let bea = json!({"first_name": "Bea", "phone": "+919800000002"});
+    let (status, created, _) = clinic.tool("save_client", json!({"client": bea, "changes": {"last_name": "Shaw"}})).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created, json!({"first_name": "Bea", "last_name": "Shaw", "phone": "+919800000002"}), "empty values left out");
+    assert_eq!(clinic.plain("GET", "clients").await["items"].as_array().unwrap().len(), 2);
+}
+
+dual!(client_identity_is_the_tenants_preference);
+async fn client_identity_is_the_tenants_preference(pool: Db) {
+    let clinic = Clinic::new(pool.clone()).await;
+    let day = monday();
+    let identity = ClientIdentity(vec![vec![ClientField::FirstName, ClientField::LastName, ClientField::BirthDate]]);
+    set_client_identity(&pool, clinic.tenant, &identity).await.unwrap();
+
+    let (status, _, text) = clinic.book(ada(), &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "first name and phone no longer name a client: {text}");
+    let by_birth = json!({"first_name": "Ada", "last_name": "Lovelace", "birth_date": "1990-12-10"});
+    let (status, booked, _) = clinic.book(by_birth, &at(day, "09:00"), &at(day, "12:00")).await;
+    assert_eq!(status, StatusCode::OK, "{booked}");
+}
+
+// --- Products and invoices ---
+
+dual!(search_products_by_sku_or_name_with_stock);
+async fn search_products_by_sku_or_name_with_stock(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let oil = json!([{"sku": "OIL-01", "name": "Lavender oil", "price": "12.00 USD", "on_hand": "0"}]);
+
+    let (status, by_sku, _) = clinic.tool("search_products", json!({"sku": "OIL-01"})).await;
+    assert_eq!((status, by_sku), (StatusCode::OK, oil.clone()));
+    let (status, by_name, _) = clinic.tool("search_products", json!({"name": "Lavender oil"})).await;
+    assert_eq!((status, by_name), (StatusCode::OK, oil));
+    let (status, none, _) = clinic.tool("search_products", json!({"sku": "NONE"})).await;
+    assert_eq!((status, none), (StatusCode::OK, json!([])));
+}
+
+dual!(a_draft_invoice_has_a_draft_number);
+async fn a_draft_invoice_has_a_draft_number(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let first = clinic.draft().await;
+    let second = clinic.draft().await;
+    assert_eq!((first["draft_number"].clone(), first["number"].clone()), (json!("D-2026-0001"), Value::Null), "{first}");
+    assert_eq!(second["draft_number"], "D-2026-0002");
+
+    let id = first["id"].as_str().unwrap();
+    let sent = clinic.plain("POST", &format!("invoices/{id}:send")).await;
+    assert_eq!((sent["draft_number"].clone(), sent["number"].clone()), (json!("D-2026-0001"), json!("INV-2026-0001")), "kept, and numbered: {sent}");
+}
+
+dual!(update_invoice_sends_a_draft_named_by_its_draft_number);
+async fn update_invoice_sends_a_draft_named_by_its_draft_number(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    clinic.draft().await;
+
+    let (status, sent, _) = clinic.tool("update_invoice", json!({"invoice": "D-2026-0001", "action": "send"})).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let expected = json!({"number": "INV-2026-0001", "draft_number": "D-2026-0001", "status": "sent", "date": "2026-10-22", "due_date": "2026-11-21", "total": "120.00 USD", "balance_due": "120.00 USD"});
+    assert_eq!(sent, expected);
+
+    let (status, voided, _) = clinic.tool("update_invoice", json!({"invoice": "INV-2026-0001", "action": "void"})).await;
+    assert_eq!((status, voided["status"].clone()), (StatusCode::OK, json!("void")), "{voided}");
+    let (status, _, text) = clinic.tool("update_invoice", json!({"invoice": "INV-2026-0099", "action": "send"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+}
+
+dual!(record_payment_answers_the_balance_due);
+async fn record_payment_answers_the_balance_due(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    clinic.draft().await;
+    clinic.tool("update_invoice", json!({"invoice": "D-2026-0001", "action": "send"})).await;
+
+    let (status, paid, _) = clinic.tool("record_payment", json!({"invoice": "INV-2026-0001", "amount": "50.00", "method": "card"})).await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!((paid["total"].clone(), paid["balance_due"].clone()), (json!("120.00 USD"), json!("70.00 USD")), "{paid}");
+    assert_eq!(clinic.plain("GET", "payments").await["items"].as_array().unwrap().len(), 1);
+}
+
+dual!(search_invoices_by_status);
+async fn search_invoices_by_status(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    clinic.draft().await;
+    clinic.draft().await;
+    clinic.tool("update_invoice", json!({"invoice": "D-2026-0001", "action": "send"})).await;
+
+    let (status, all, _) = clinic.tool("search_invoices", json!({})).await;
+    assert_eq!((status, all.as_array().unwrap().len()), (StatusCode::OK, 2), "{all}");
+    let (status, drafts, _) = clinic.tool("search_invoices", json!({"status": "draft"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(drafts, json!([{"draft_number": "D-2026-0002", "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "total": "0.00 USD", "balance_due": "0.00 USD"}]), "no number yet, left out");
+}
+
+// --- Binding and names ---
+
+#[test]
+fn each_tool_is_named_as_its_function() {
+    let (_, spec) = megh::model::router().split_for_parts();
+    let spec = serde_json::to_value(spec).unwrap();
+    let tools = [
+        "find_open_times", "book_appointment", "reschedule_appointment", "update_appointment", "search_appointments",
+        "find_client", "save_client", "search_products", "search_invoices", "record_payment", "update_invoice",
+    ];
+    tools.iter().for_each(|name| {
+        let path = format!("/tenants/{{tenant_id}}/tools/{name}");
+        assert_eq!(spec["paths"][&path]["post"]["operationId"], json!(name), "{path}");
+    });
+    assert_eq!(spec["paths"].as_object().unwrap().len(), tools.len(), "only these tools: {}", spec["paths"]);
+
+    let (_, booking) = megh::booking::router().split_for_parts();
+    let booking = serde_json::to_value(booking).unwrap();
+    assert_eq!(booking["paths"]["/tenants/{tenant_id}/appointments/{id}"]["get"]["operationId"], "appointments_get", "the plain routes keep their names");
+}

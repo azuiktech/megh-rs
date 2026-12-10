@@ -17,21 +17,33 @@ impl Modify for SignedIn {
     }
 }
 
-/// Each route's grants, as the authorizer derives them from its path, in the session scheme's scopes; and an
-/// operation id unique across routers, `{tag}_{handler}`.
+/// Each route's grants, as the authorizer derives them from its path, in the session scheme's scopes.
+pub struct Grants;
+
+impl Modify for Grants {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        operations(api, grant);
+    }
+}
+
+/// `Grants`, and an operation id unique across routers, `{tag}_{handler}`.
 pub struct Granted;
 
 impl Modify for Granted {
     fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
-        api.paths.paths.iter_mut().for_each(|(path, item)| {
-            [("GET", &mut item.get), ("POST", &mut item.post), ("PUT", &mut item.put), ("PATCH", &mut item.patch), ("DELETE", &mut item.delete)]
-                .into_iter()
-                .for_each(|(method, operation)| operation.iter_mut().for_each(|operation| {
-                    grant(operation, method, path);
-                    name(operation);
-                }));
+        operations(api, |operation, method, path| {
+            grant(operation, method, path);
+            name(operation);
         });
     }
+}
+
+fn operations(api: &mut utoipa::openapi::OpenApi, mut each: impl FnMut(&mut Operation, &str, &str)) {
+    api.paths.paths.iter_mut().for_each(|(path, item)| {
+        [("GET", &mut item.get), ("POST", &mut item.post), ("PUT", &mut item.put), ("PATCH", &mut item.patch), ("DELETE", &mut item.delete)]
+            .into_iter()
+            .for_each(|(method, operation)| operation.iter_mut().for_each(|operation| each(operation, method, path)));
+    });
 }
 
 fn grant(operation: &mut Operation, method: &str, path: &str) {

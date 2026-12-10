@@ -493,7 +493,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     request_body = Availability,
     responses((status = 200, body = inline(Page<Slot>)), (status = 400)),
 )]
-async fn search(State(ctx): State<AppContext>, Input(request): Input<Availability>) -> ApiResult<Page<Slot>> {
+pub(crate) async fn search(State(ctx): State<AppContext>, Input(request): Input<Availability>) -> ApiResult<Page<Slot>> {
     let unknown = request.parties.iter().find_map(|party| {
         unknown_field::<Provider>(&party.providers).or_else(|| unknown_field::<Resource>(&party.resources))
     });

@@ -80,7 +80,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     request_body = Reserve,
     responses((status = 200, body = Hold), (status = 400), (status = 409)),
 )]
-async fn hold(State(ctx): State<AppContext>, Input(request): Input<Reserve>) -> ApiResult<Hold> {
+pub(crate) async fn hold(State(ctx): State<AppContext>, Input(request): Input<Reserve>) -> ApiResult<Hold> {
     let mut transaction = ctx.pool.begin().await?;
     lock(&mut transaction, request.tenant_id).await?;
     let places = fit_slot(&mut transaction, request.tenant_id, &request.parties, None).await?;

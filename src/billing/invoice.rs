@@ -292,7 +292,7 @@ async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>)
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Invoice)), (status = 404)),
 )]
-async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Invoice> {
+pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Invoice> {
     crud::get(&ctx.pool, &key).await
 }
 

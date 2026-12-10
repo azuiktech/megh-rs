@@ -135,4 +135,4 @@ pub struct Changes {
 }
 
 const PAGE_SIZE: u16 = 50;
-const MAX_PAGE_SIZE: u16 = 1000;
+pub(crate) const MAX_PAGE_SIZE: u16 = 1000;

@@ -167,7 +167,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<Appointment>))),
 )]
-async fn list(
+pub(crate) async fn list(
     State(ctx): State<AppContext>,
     Input(request): Input<ListRequest>,
 ) -> ApiResult<Page<Appointment>> {
@@ -185,7 +185,7 @@ async fn list(
     request_body = Booking,
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 409)),
 )]
-async fn create(State(ctx): State<AppContext>, Input(booking): Input<Booking>) -> ApiResult<Appointment> {
+pub(crate) async fn create(State(ctx): State<AppContext>, Input(booking): Input<Booking>) -> ApiResult<Appointment> {
     let data = booking.appointment;
     [Status::Booked, Status::Waitlist]
         .contains(&data.status)
@@ -211,7 +211,7 @@ async fn create(State(ctx): State<AppContext>, Input(booking): Input<Booking>) -
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Appointment)), (status = 404)),
 )]
-async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Appointment> {
+pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Appointment> {
     crud::get(&ctx.pool, &key).await
 }
 
@@ -225,7 +225,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body(content = Appointment, description = "Only the fields to change; null resets a field to its default (JSON merge patch, RFC 7396)."),
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 404), (status = 409)),
 )]
-async fn patch(
+pub(crate) async fn patch(
     State(ctx): State<AppContext>,
     Input(mut body): Input<Changes>,
 ) -> ApiResult<Appointment> {
@@ -280,7 +280,7 @@ async fn move_to(pool: &Db, body: Changes) -> ApiResult<Appointment> {
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 404)),
 )]
-async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Appointment> {
+pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Appointment> {
     let mut transaction = ctx.pool.begin().await?;
     let cancelled = change_status(&mut transaction, &key, CANCEL, None).await?;
     give_back(&mut transaction, key.tenant_id, key.id).await?;

@@ -35,7 +35,7 @@ mod api {
         info(title = "megh billing", description = "Taxes, trades and payments."),
         tags(
             (name = "taxes", description = "Percentage taxes a line can carry."),
-            (name = "trades", description = "A trade between a buyer and a seller, one of them the tenant, from the RFQ to the receipt: its `stage` moves `rfq`, `quote`, `order`, `trade`, `receipt` while its id and number stay. A draft is changed by the side whose move it is; `:send` sends it and the other side answers with `:revise`, `:accept` or `:decline`."),
+            (name = "trades", description = "A trade between a buyer and a seller, one of them the tenant, from the RFQ to the receipt: its `stage` moves `rfq`, `quote`, `order`, `invoice`, `receipt` while its id and number stay. A draft is changed by the side whose move it is; `:send` sends it and the other side answers with `:revise`, `:accept` or `:decline`."),
             (name = "tradeLines", description = "The products and services of a trade, with quantity, unit price (none on an RFQ), discount and taxes. Changed only while the trade is a draft."),
             (name = "tradeHistory", description = "Every state of every trade, oldest first: the trade's columns as they stood and a `history_id`. Read only; filter by `id`, `stage`, `status`, `updated_at` and any other field."),
             (name = "tradeLineHistory", description = "Every state of every trade line, oldest first, the same way. Read only."),

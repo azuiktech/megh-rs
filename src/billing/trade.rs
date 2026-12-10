@@ -27,7 +27,7 @@ use crate::auth::crud;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 use crate::booking::value::{Address, Attributes, Name};
 
-/// What the trade is called now. The stage moves forward only; a paid trade becomes a receipt.
+/// What the trade is called now. The stage moves forward only; a paid invoice becomes a receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, sqlx::Type, ToSchema)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]

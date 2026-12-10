@@ -10,6 +10,7 @@ Format:
 ```
 
 ## 2026-12-10
+- List filters take `*` wildcards in string equality, in any case; model tools: `search_catalog` and `find_client` search by `text` (each word anywhere in the name, SKU, description, email or phone), `search_trades` by `number` (PR #361, issue #360)
 - Model tools: every answer for a client, appointment, product, service or trade carries its `attributes`, `{}` when empty (PR #359, issue #358)
 - Model tools: `search_catalog` replaces `search_products` and finds services as well as products; a trade's answer says who sent it last (`sent_by`) (PR #357, issue #356)
 - Rename invoice to trade: `Trade`, `TradeLine`, `TradeStatus`, `billing::trade`; tables `billing_trades`, `billing_trade_lines` and their history; `trade_id`; paths `/trades`, `/tradeLines`, `/tradeHistory`, `/tradeLineHistory`; `Formats::trade`, counter `trade`. The `invoice` stage keeps its name; model answers are `TradeSummary` (PR #355, issue #354)

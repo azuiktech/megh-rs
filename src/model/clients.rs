@@ -1,4 +1,4 @@
-//! Client tools: a client named by its fields, as the tenant's client identity says.
+//! Client tools: clients found by the words of their names, email or phone; a client named by its fields, as the tenant's client identity says.
 
 use axum::Json;
 use axum::extract::State;
@@ -11,7 +11,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 use validator::Validate;
 
-use super::{ClientKey, clients, one, request};
+use super::{ClientKey, clients, listing, one, request, words};
 use crate::booking::value::Attributes;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key};
 use crate::booking::client::{self, Client};
@@ -20,7 +20,8 @@ use crate::booking::client::{self, Client};
 pub struct FindClient {
     #[schema(ignore)]
     pub tenant_id: Uuid,
-    pub client: ClientKey,
+    /// Words each found, in any case, in the first or last name, the email or a phone, such as `"ada lovelace"`.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Validate, ToSchema)]
@@ -62,11 +63,13 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     OpenApiRouter::new().routes(routes!(find_client)).routes(routes!(save_client))
 }
 
-/// The clients the fields name.
+/// Up to 20 clients with every word of the text.
 #[utoipa::path(post, path = "/tenants/{tenant_id}/tools/find_client", tag = "clients", params(("tenant_id" = Uuid, Path)),
     request_body = FindClient, responses((status = 200, body = Vec<ClientSummary>), (status = 400)))]
 async fn find_client(State(ctx): State<AppContext>, Input(find): Input<FindClient>) -> ApiResult<Json<Vec<ClientSummary>>> {
-    Ok(Json(clients(&ctx, find.tenant_id, &find.client).await?.into_iter().map(ClientSummary::from).collect()))
+    let filter = words(&find.text, &["first_name", "last_name", "email", "mobile_phone", "work_phone", "home_phone"]);
+    let found = client::list(State(ctx.clone()), Input(listing(find.tenant_id, &filter)?)).await?.items;
+    Ok(Json(found.into_iter().map(ClientSummary::from).collect()))
 }
 
 /// Set the fields of the one client named, or add the client when none is; several named change nothing.

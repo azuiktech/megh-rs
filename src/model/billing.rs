@@ -1,4 +1,4 @@
-//! Catalog and payment tools: a product named by its SKU or name, a service by its name, a trade by its number or draft number.
+//! Catalog and payment tools: products and services found by the words of their name, SKU or description; a trade named by its number or draft number.
 
 use axum::extract::State;
 use axum::{Extension, Json};
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::trades::{TradeSummary, the_trade, trade_of};
-use super::{is, listing, micros, money, request};
+use super::{listing, micros, money, request, words};
 use crate::auth::entity::now;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Input, Key};
 use crate::billing::ids::Formats;
@@ -36,9 +36,8 @@ pub struct SearchCatalog {
     #[schema(ignore)]
     pub tenant_id: Uuid,
     pub kind: Option<Kind>,
-    /// A product's SKU; a service has none.
-    pub sku: Option<String>,
-    pub name: Option<String>,
+    /// Words each found, in any case, in the name, the SKU (products) or the description, such as `"lavender oil"`.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -76,7 +75,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
         .routes(routes!(record_payment))
 }
 
-/// Up to 20 products and 20 services with the kind, SKU or name given; a product with how many the tenant holds.
+/// Up to 20 products and 20 services of the kind given, with every word of the text; a product with how many the tenant holds.
 #[utoipa::path(post, path = "/tenants/{tenant_id}/tools/search_catalog", tag = "products", params(("tenant_id" = Uuid, Path)),
     request_body = SearchCatalog, responses((status = 200, body = Vec<CatalogEntry>)))]
 async fn search_catalog(State(ctx): State<AppContext>, Input(search): Input<SearchCatalog>) -> ApiResult<Json<Vec<CatalogEntry>>> {
@@ -86,15 +85,14 @@ async fn search_catalog(State(ctx): State<AppContext>, Input(search): Input<Sear
 
 async fn products_of(ctx: &AppContext, search: &SearchCatalog) -> ApiResult<Vec<CatalogEntry>> {
     let (Some(Kind::Product) | None) = search.kind else { return Ok(vec![]) };
-    let named = [search.sku.clone().map(|sku| is("sku", sku)), search.name.clone().map(|name| is("name", name))];
-    let filter = named.into_iter().flatten().collect::<Vec<_>>().join(" AND ");
+    let filter = words(&search.text, &["name", "sku", "description"]);
     let found = product::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
     futures_util::future::try_join_all(found.into_iter().map(|product| product_entry(ctx, product))).await
 }
 
 async fn services_of(ctx: &AppContext, search: &SearchCatalog) -> ApiResult<Vec<CatalogEntry>> {
-    let (Some(Kind::Service) | None, None) = (search.kind, &search.sku) else { return Ok(vec![]) };
-    let filter = search.name.clone().map(|name| is("name", name)).unwrap_or_default();
+    let (Some(Kind::Service) | None) = search.kind else { return Ok(vec![]) };
+    let filter = words(&search.text, &["name", "description"]);
     let found = service::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
     Ok(found.into_iter().map(service_entry).collect())
 }

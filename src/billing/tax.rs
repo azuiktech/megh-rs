@@ -1,4 +1,4 @@
-//! Tax: what a tenant sets up once for its invoices. A percentage for now; a fixed amount (a voucher applied to a
+//! Tax: what a tenant sets up once for its trades. A percentage for now; a fixed amount (a voucher applied to a
 //! payment) comes later.
 
 use axum::extract::State;

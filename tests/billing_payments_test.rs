@@ -1,4 +1,4 @@
-//! B5e and S4 (docs/TPD-billing.md): payments over HTTP. A payment is money received for one open invoice; it gets its
+//! B5e and S4 (docs/TPD-billing.md): payments over HTTP. A payment is money received for one open trade; it gets its
 //! number from the app's payment `Ids` when it is recorded, and a refund is kept on the payment.
 
 #[macro_use]
@@ -20,10 +20,10 @@ async fn tenant(pool: &Db, name: &str) -> Uuid {
     Db::query_scalar("INSERT INTO tenants (name) VALUES ($1) RETURNING id").bind(name).fetch_one(pool).await.unwrap()
 }
 
-/// An invoice of 500.00 written straight to the table, as `:send` leaves it.
-async fn invoice(pool: &Db, tenant: Uuid, status: &str) -> Uuid {
+/// A trade of 500.00 written straight to the table, as `:send` leaves it.
+async fn trade(pool: &Db, tenant: Uuid, status: &str) -> Uuid {
     let customer = tenant_of_customer(pool).await;
-    Db::query_scalar("INSERT INTO billing_invoices (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $1, 'tenant', $3, 'tenant', CASE WHEN $4 = 'draft' THEN NULL ELSE 'seller' END, $4, '2026-10-22', '2026-11-21', 'USD', 500000000, 500000000) RETURNING id")
+    Db::query_scalar("INSERT INTO billing_trades (tenant_id, id, seller_id, seller_kind, buyer_id, buyer_kind, sent_by, status, date, due_date, currency, total, balance_due) VALUES ($1, $2, $1, 'tenant', $3, 'tenant', CASE WHEN $4 = 'draft' THEN NULL ELSE 'seller' END, $4, '2026-10-22', '2026-11-21', 'USD', 500000000, 500000000) RETURNING id")
         .bind(tenant)
         .bind(Uuid::now_v7())
         .bind(customer)
@@ -71,8 +71,8 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
-fn payment(invoice: Uuid) -> Value {
-    json!({"invoice_id": invoice, "date": "2026-10-22", "amount": 120000000, "method": "card", "status": "succeeded"})
+fn payment(trade: Uuid) -> Value {
+    json!({"trade_id": trade, "date": "2026-10-22", "amount": 120000000, "method": "card", "status": "succeeded"})
 }
 
 fn with(mut body: Value, extra: Value) -> Value {
@@ -80,23 +80,23 @@ fn with(mut body: Value, extra: Value) -> Value {
     body
 }
 
-dual!(a_payment_is_for_an_open_invoice_of_the_tenant);
-async fn a_payment_is_for_an_open_invoice_of_the_tenant(pool: Db) {
+dual!(a_payment_is_for_an_open_trade_of_the_tenant);
+async fn a_payment_is_for_an_open_trade_of_the_tenant(pool: Db) {
     let (mine, other) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await);
     let app = app(pool.clone(), &[grants(mine), grants(other)].concat());
     let payments = format!("/api/v1/tenants/{mine}/payments");
-    let owed = invoice(&pool, mine, "sent").await;
+    let owed = trade(&pool, mine, "sent").await;
 
     let (status, created) = call(&app, "POST", &payments, with(payment(owed), json!({"tenant_id": other}))).await;
     assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!((created["tenant_id"].clone(), created["refunded"].clone(), created["number"].clone(), created["invoice_id"].clone()), (json!(mine), json!(0), json!("PAY-0001"), json!(owed)));
+    assert_eq!((created["tenant_id"].clone(), created["refunded"].clone(), created["number"].clone(), created["trade_id"].clone()), (json!(mine), json!(0), json!("PAY-0001"), json!(owed)));
 
     for status in ["draft", "void"] {
-        assert_eq!(call(&app, "POST", &payments, payment(invoice(&pool, mine, status).await)).await.0, StatusCode::CONFLICT, "an invoice that is {status}");
+        assert_eq!(call(&app, "POST", &payments, payment(trade(&pool, mine, status).await)).await.0, StatusCode::CONFLICT, "a trade that is {status}");
     }
     let wrong = [
-        ("another tenant's invoice", payment(invoice(&pool, other, "sent").await)),
-        ("no invoice", payment(Uuid::now_v7())),
+        ("another tenant's trade", payment(trade(&pool, other, "sent").await)),
+        ("no trade", payment(Uuid::now_v7())),
         ("a zero amount", with(payment(owed), json!({"amount": 0}))),
         ("a negative amount", with(payment(owed), json!({"amount": -5}))),
         ("more refunded than paid", with(payment(owed), json!({"refunded": 120000001}))),
@@ -117,7 +117,7 @@ dual!(a_payment_is_read_replaced_patched_and_deleted);
 async fn a_payment_is_read_replaced_patched_and_deleted(pool: Db) {
     let (mine, other) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await);
     let (mine_app, other_app) = (app(pool.clone(), &grants(mine)), app(pool.clone(), &grants(other)));
-    let (owed, second) = (invoice(&pool, mine, "sent").await, invoice(&pool, mine, "sent").await);
+    let (owed, second) = (trade(&pool, mine, "sent").await, trade(&pool, mine, "sent").await);
     let (_, created) = call(&mine_app, "POST", &format!("/api/v1/tenants/{mine}/payments"), payment(owed)).await;
     let id = created["id"].as_str().unwrap().to_string();
     let item = format!("/api/v1/tenants/{mine}/payments/{id}");
@@ -130,14 +130,14 @@ async fn a_payment_is_read_replaced_patched_and_deleted(pool: Db) {
 
     assert_eq!(call(&mine_app, "PUT", &item, with(payment(owed), json!({"number": "PAY-9"}))).await.0, StatusCode::BAD_REQUEST, "the number is not changed by a PUT");
     assert_eq!(call(&mine_app, "PATCH", &item, json!({"number": "PAY-9"})).await.0, StatusCode::BAD_REQUEST, "nor by a PATCH");
-    assert_eq!(call(&mine_app, "PATCH", &item, json!({"invoice_id": second})).await.0, StatusCode::BAD_REQUEST, "a payment stays with its invoice");
+    assert_eq!(call(&mine_app, "PATCH", &item, json!({"trade_id": second})).await.0, StatusCode::BAD_REQUEST, "a payment stays with its trade");
     assert_eq!(call(&mine_app, "PATCH", &item, json!({"amount": 0})).await.0, StatusCode::BAD_REQUEST, "a patch is checked too");
     assert_eq!(call(&mine_app, "PATCH", &item, json!({"refunded": 999999999999i64})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(call(&mine_app, "GET", &format!("/api/v1/tenants/{mine}/payments/{}", Uuid::now_v7()), Value::Null).await.0, StatusCode::NOT_FOUND);
     assert_eq!(call(&other_app, "GET", &format!("/api/v1/tenants/{other}/payments/{id}"), Value::Null).await.0, StatusCode::NOT_FOUND, "another tenant's payment");
     assert_eq!(call(&other_app, "DELETE", &format!("/api/v1/tenants/{other}/payments/{id}"), Value::Null).await.0, StatusCode::NOT_FOUND);
 
-    let listed = call(&mine_app, "GET", &format!("/api/v1/tenants/{mine}/payments?filter=invoice_id%20%3D%20%22{owed}%22"), Value::Null).await.1;
+    let listed = call(&mine_app, "GET", &format!("/api/v1/tenants/{mine}/payments?filter=trade_id%20%3D%20%22{owed}%22"), Value::Null).await.1;
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(call(&mine_app, "DELETE", &item, Value::Null).await.0, StatusCode::OK);
     assert_eq!(call(&mine_app, "GET", &item, Value::Null).await.0, StatusCode::NOT_FOUND);

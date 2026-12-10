@@ -1,5 +1,5 @@
 //! Specification: docs/TPD-model-tools.md (issue #349). `megh::model::router()`: tools that project one request onto
-//! existing operations; no id in or out; a client named by the tenant's client identity; an invoice by its number or
+//! existing operations; no id in or out; a client named by the tenant's client identity; a trade by its number or
 //! draft number; each tool named as its function.
 
 #[macro_use]
@@ -125,12 +125,12 @@ impl Clinic {
         self.plain("GET", "appointments").await["items"].as_array().unwrap().clone()
     }
 
-    /// A draft invoice from the clinic to Ada, of 1.5 × 80.00 USD.
+    /// A draft trade from the clinic to Ada, of 1.5 × 80.00 USD.
     async fn draft(&self) -> Value {
         let ada = self.plain("GET", "clients").await["items"][0]["id"].clone();
-        let invoice = self.post("invoices", json!({"seller_kind": "tenant", "seller_id": self.tenant, "buyer_kind": "client", "buyer_id": ada, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD"})).await;
-        self.post("invoiceLines", json!({"invoice_id": invoice["id"], "position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": 80000000})).await;
-        invoice
+        let trade = self.post("trades", json!({"seller_kind": "tenant", "seller_id": self.tenant, "buyer_kind": "client", "buyer_id": ada, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD"})).await;
+        self.post("tradeLines", json!({"trade_id": trade["id"], "position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": 80000000})).await;
+        trade
     }
 }
 
@@ -297,7 +297,7 @@ async fn client_identity_is_the_tenants_preference(pool: Db) {
     assert_eq!(status, StatusCode::OK, "{booked}");
 }
 
-// --- Products and invoices ---
+// --- Products and trades ---
 
 dual!(search_products_by_sku_or_name_with_stock);
 async fn search_products_by_sku_or_name_with_stock(pool: Db) {
@@ -312,8 +312,8 @@ async fn search_products_by_sku_or_name_with_stock(pool: Db) {
     assert_eq!((status, none), (StatusCode::OK, json!([])));
 }
 
-dual!(a_draft_invoice_has_a_draft_number);
-async fn a_draft_invoice_has_a_draft_number(pool: Db) {
+dual!(a_draft_trade_has_a_draft_number);
+async fn a_draft_trade_has_a_draft_number(pool: Db) {
     let clinic = Clinic::new(pool).await;
     let first = clinic.draft().await;
     let second = clinic.draft().await;
@@ -321,7 +321,7 @@ async fn a_draft_invoice_has_a_draft_number(pool: Db) {
     assert_eq!(second["draft_number"], "D-2026-0002");
 
     let id = first["id"].as_str().unwrap();
-    let sent = clinic.plain("POST", &format!("invoices/{id}:send")).await;
+    let sent = clinic.plain("POST", &format!("trades/{id}:send")).await;
     assert_eq!((sent["draft_number"].clone(), sent["number"].clone()), (json!("D-2026-0001"), json!("INV-2026-0001")), "kept, and numbered: {sent}");
 }
 
@@ -396,7 +396,7 @@ async fn create_trade_makes_a_trade_with_its_lines(pool: Db) {
     let expected = [json!([1, "OIL-01", "Lavender oil", "10", null]), json!([2, null, "Delivery", "1", null])];
     assert_eq!(lines(&created), expected, "an RFQ has no prices; a SKU gives the product's name");
 
-    let stored = clinic.plain("GET", "invoices").await["items"].clone();
+    let stored = clinic.plain("GET", "trades").await["items"].clone();
     assert_eq!((stored[0]["buyer_kind"].clone(), stored[0]["seller_kind"].clone()), (json!("tenant"), json!("client")), "the clinic buys");
 
     let both = json!({"stage": "quote", "buyer": ada(), "seller": acme(), "date": "2026-12-10", "due_date": "2026-12-20", "currency": "USD", "lines": []});
@@ -405,7 +405,7 @@ async fn create_trade_makes_a_trade_with_its_lines(pool: Db) {
     let unknown = json!({"stage": "quote", "buyer": ada(), "date": "2026-12-10", "due_date": "2026-12-20", "currency": "USD", "lines": [{"sku": "NONE", "quantity": "1"}]});
     let (status, _, text) = clinic.tool("create_trade", unknown).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
-    assert_eq!(clinic.plain("GET", "invoices").await["items"].as_array().unwrap().len(), 1, "nothing made");
+    assert_eq!(clinic.plain("GET", "trades").await["items"].as_array().unwrap().len(), 1, "nothing made");
 }
 
 dual!(a_purchase_goes_from_rfq_to_invoice_through_the_tools);
@@ -454,7 +454,7 @@ async fn a_purchase_goes_from_rfq_to_invoice_through_the_tools(pool: Db) {
     let (_, by_reference, _) = clinic.tool("search_trades", json!({"reference": "PO-17"})).await;
     assert_eq!(by_reference.as_array().unwrap().len(), 1, "{by_reference}");
     let (_, orders, _) = clinic.tool("search_trades", json!({"stage": "order"})).await;
-    assert_eq!(orders, json!([]), "it is an invoice now");
+    assert_eq!(orders, json!([]), "it is a trade now");
 }
 
 // --- Binding and names ---

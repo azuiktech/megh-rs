@@ -11,12 +11,12 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 use validator::Validate;
 
-use super::trades::{Trade, the_trade, trade_of};
+use super::trades::{TradeSummary, the_trade, trade_of};
 use super::{is, listing, micros, money, request};
 use crate::auth::entity::now;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Input, Key};
 use crate::billing::ids::Formats;
-use crate::billing::invoice;
+use crate::billing::trade;
 use crate::billing::payment;
 use crate::billing::value::PaymentMethod;
 use crate::booking::product::{self, Product};
@@ -44,7 +44,7 @@ pub struct RecordPayment {
     pub tenant_id: Uuid,
     /// The trade's number or draft number, such as `INV-2026-0001`.
     pub trade: String,
-    /// In the invoice's currency, such as `"50.00"`.
+    /// In the trade's currency, such as `"50.00"`.
     #[schema(value_type = String)]
     pub amount: Decimal,
     pub method: PaymentMethod,
@@ -66,14 +66,14 @@ async fn search_products(State(ctx): State<AppContext>, Input(search): Input<Sea
 }
 
 /// Record a payment today on the trade named; answers the trade with what is still due.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/record_payment", tag = "invoices", params(("tenant_id" = Uuid, Path)),
-    request_body = RecordPayment, responses((status = 200, body = Trade), (status = 400), (status = 404), (status = 409)))]
-async fn record_payment(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(pay): Input<RecordPayment>) -> ApiResult<Json<Trade>> {
-    let invoice = the_trade(&ctx, pay.tenant_id, &pay.trade).await?;
-    let amount = micros(pay.amount, &invoice.currency)?;
-    let payment = json!({"tenant_id": pay.tenant_id, "invoice_id": invoice.id, "date": now().date_naive(), "amount": amount, "method": pay.method, "status": "succeeded"});
+#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/record_payment", tag = "trades", params(("tenant_id" = Uuid, Path)),
+    request_body = RecordPayment, responses((status = 200, body = TradeSummary), (status = 400), (status = 404), (status = 409)))]
+async fn record_payment(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(pay): Input<RecordPayment>) -> ApiResult<Json<TradeSummary>> {
+    let trade = the_trade(&ctx, pay.tenant_id, &pay.trade).await?;
+    let amount = micros(pay.amount, &trade.currency)?;
+    let payment = json!({"tenant_id": pay.tenant_id, "trade_id": trade.id, "date": now().date_naive(), "amount": amount, "method": pay.method, "status": "succeeded"});
     payment::create(State(ctx.clone()), Extension(formats), Input(request(payment)?)).await?;
-    let paid = invoice::get(State(ctx.clone()), Input(Key::from((pay.tenant_id, invoice.id)))).await?;
+    let paid = trade::get(State(ctx.clone()), Input(Key::from((pay.tenant_id, trade.id)))).await?;
     trade_of(&ctx, paid).await.map(Json)
 }
 

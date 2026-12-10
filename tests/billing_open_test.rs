@@ -1,6 +1,6 @@
-//! S3 (docs/TPD-billing.md): `:open` (another name for `:send`) and `:void` an invoice over HTTP. `:open` needs a line, takes the number from
-//! the app's `Ids`, fixes the totals of the lines and the invoice, keeps `bill_to`, and the invoice is then locked;
-//! `:void` is for a sent invoice nothing was paid on.
+//! S3 (docs/TPD-billing.md): `:open` (another name for `:send`) and `:void` a trade over HTTP. `:open` needs a line, takes the number from
+//! the app's `Ids`, fixes the totals of the lines and the trade, keeps `bill_to`, and the trade is then locked;
+//! `:void` is for a sent trade nothing was paid on.
 
 #[macro_use]
 mod common;
@@ -41,7 +41,7 @@ fn app(pool: Db, tenant: Uuid) -> Router {
 }
 
 fn grants(tenant: Uuid) -> Vec<String> {
-    vec![format!("tenants:read:{tenant}"), "invoices:*".into(), "invoiceLines:*".into(), "taxes:*".into()]
+    vec![format!("tenants:read:{tenant}"), "trades:*".into(), "tradeLines:*".into(), "taxes:*".into()]
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -63,48 +63,48 @@ fn path(tenant: Uuid, collection: &str) -> String {
 
 async fn draft(app: &Router, tenant: Uuid, customer: Uuid, date: &str) -> Uuid {
     let body = json!({"seller_kind": "tenant", "seller_id": tenant, "buyer_kind": "tenant", "buyer_id": customer, "status": "draft", "date": date, "due_date": "2027-12-01", "currency": "USD"});
-    let (status, created) = call(app, "POST", &path(tenant, "invoices"), body).await;
+    let (status, created) = call(app, "POST", &path(tenant, "trades"), body).await;
     assert_eq!(status, StatusCode::OK, "{created}");
     created["id"].as_str().unwrap().parse().unwrap()
 }
 
-async fn add_line(app: &Router, tenant: Uuid, invoice: Uuid, extra: Value) -> Value {
-    let mut body = json!({"invoice_id": invoice, "position": 1, "description": "Tooth cleaning", "quantity": "1", "unit_price": 10000000});
+async fn add_line(app: &Router, tenant: Uuid, trade: Uuid, extra: Value) -> Value {
+    let mut body = json!({"trade_id": trade, "position": 1, "description": "Tooth cleaning", "quantity": "1", "unit_price": 10000000});
     body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-    let (status, created) = call(app, "POST", &path(tenant, "invoiceLines"), body).await;
+    let (status, created) = call(app, "POST", &path(tenant, "tradeLines"), body).await;
     assert_eq!(status, StatusCode::OK, "{created}");
     created
 }
 
 async fn stored_line(app: &Router, tenant: Uuid, row: &Value) -> Value {
-    call(app, "GET", &format!("{}/{}", path(tenant, "invoiceLines"), row["id"].as_str().unwrap()), Value::Null).await.1
+    call(app, "GET", &format!("{}/{}", path(tenant, "tradeLines"), row["id"].as_str().unwrap()), Value::Null).await.1
 }
 
 async fn with_one_line(app: &Router, tenant: Uuid, customer: Uuid, date: &str) -> Uuid {
-    let invoice = draft(app, tenant, customer, date).await;
-    add_line(app, tenant, invoice, json!({})).await;
-    invoice
+    let trade = draft(app, tenant, customer, date).await;
+    add_line(app, tenant, trade, json!({})).await;
+    trade
 }
 
-async fn verb(app: &Router, tenant: Uuid, invoice: Uuid, verb: &str) -> (StatusCode, Value) {
-    call(app, "POST", &format!("/api/v1/tenants/{tenant}/invoices/{invoice}:{verb}"), json!({})).await
+async fn verb(app: &Router, tenant: Uuid, trade: Uuid, verb: &str) -> (StatusCode, Value) {
+    call(app, "POST", &format!("/api/v1/tenants/{tenant}/trades/{trade}:{verb}"), json!({})).await
 }
 
-dual!(opening_numbers_the_invoice_and_fixes_the_totals);
-async fn opening_numbers_the_invoice_and_fixes_the_totals(pool: Db) {
+dual!(opening_numbers_the_trade_and_fixes_the_totals);
+async fn opening_numbers_the_trade_and_fixes_the_totals(pool: Db) {
     let (mine, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Ada").await);
     let app = app(pool.clone(), mine);
     let (_, tax) = call(&app, "POST", &path(mine, "taxes"), json!({"name": "Sales tax", "rate": "7.5"})).await;
     let address = json!({"line_1": "1 Main St", "line_2": null, "city": "Austin", "region": "TX", "postal_code": "78701", "country": "US"});
-    let (_, created) = call(&app, "POST", &path(mine, "invoices"), json!({"seller_kind": "tenant", "seller_id": mine, "buyer_kind": "tenant", "buyer_id": customer, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD", "bill_to": address, "comments": "thanks"})).await;
-    let invoice: Uuid = created["id"].as_str().unwrap().parse().unwrap();
-    let first = add_line(&app, mine, invoice, json!({"quantity": "3", "unit_price": 9990000, "discount": "10", "tax_ids": [tax["id"]]})).await;
-    let second = add_line(&app, mine, invoice, json!({"position": 2, "description": "Whitening", "unit_price": 80000000})).await;
+    let (_, created) = call(&app, "POST", &path(mine, "trades"), json!({"seller_kind": "tenant", "seller_id": mine, "buyer_kind": "tenant", "buyer_id": customer, "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "currency": "USD", "bill_to": address, "comments": "thanks"})).await;
+    let trade: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let first = add_line(&app, mine, trade, json!({"quantity": "3", "unit_price": 9990000, "discount": "10", "tax_ids": [tax["id"]]})).await;
+    let second = add_line(&app, mine, trade, json!({"position": 2, "description": "Whitening", "unit_price": 80000000})).await;
 
-    let (status, opened) = verb(&app, mine, invoice, "open").await;
+    let (status, opened) = verb(&app, mine, trade, "open").await;
     assert_eq!(status, StatusCode::OK, "{opened}");
     assert_eq!((opened["status"].clone(), opened["sent_by"].clone()), (json!("sent"), json!("seller")));
-    assert_eq!(opened["number"], "INV-2026-0001", "the scope is the year of the invoice date");
+    assert_eq!(opened["number"], "INV-2026-0001", "the scope is the year of the trade date");
     assert_eq!((opened["sub_total"].clone(), opened["tax_total"].clone(), opened["total"].clone()), (json!(106970000), json!(2020000), json!(108990000)));
     assert_eq!((opened["amount_paid"].clone(), opened["balance_due"].clone()), (json!(0), json!(108990000)));
     assert_eq!((opened["bill_to"].clone(), opened["comments"].clone(), opened["buyer_id"].clone()), (address, json!("thanks"), json!(customer)), "what the draft had is kept");
@@ -113,12 +113,12 @@ async fn opening_numbers_the_invoice_and_fixes_the_totals(pool: Db) {
     assert_eq!((one["sub_total"].clone(), one["total"].clone()), (json!(26970000), json!(28990000)), "the lines keep their totals");
     assert_eq!((two["sub_total"].clone(), two["total"].clone()), (json!(80000000), json!(80000000)));
 
-    let stored = call(&app, "GET", &format!("{}/{invoice}", path(mine, "invoices")), Value::Null).await.1;
+    let stored = call(&app, "GET", &format!("{}/{trade}", path(mine, "trades")), Value::Null).await.1;
     assert_eq!(stored["number"], "INV-2026-0001");
 }
 
-dual!(numbers_follow_the_tenants_ids_and_the_invoice_date);
-async fn numbers_follow_the_tenants_ids_and_the_invoice_date(pool: Db) {
+dual!(numbers_follow_the_tenants_ids_and_the_trade_date);
+async fn numbers_follow_the_tenants_ids_and_the_trade_date(pool: Db) {
     let (mine, other, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await, tenant(&pool, "Ada").await);
     let app = app_with(pool.clone(), &[grants(mine), grants(other)].concat(), Some(formats()));
     let number = |opened: (StatusCode, Value)| opened.1["number"].as_str().unwrap().to_string();
@@ -131,8 +131,8 @@ async fn numbers_follow_the_tenants_ids_and_the_invoice_date(pool: Db) {
     assert_eq!(numbers, ["INV-2026-0001", "INV-2026-0002", "INV-2027-0001", "INV-2026-0001"]);
 }
 
-dual!(an_invoice_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_free);
-async fn an_invoice_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_free(pool: Db) {
+dual!(a_trade_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_free);
+async fn a_trade_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_free(pool: Db) {
     let (mine, other, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await, tenant(&pool, "Ada").await);
     let app = app_with(pool.clone(), &[grants(mine), grants(other)].concat(), Some(formats()));
 
@@ -150,8 +150,8 @@ async fn an_invoice_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_fre
     let deleted_tax = draft(&app, mine, customer, "2026-10-22").await;
     add_line(&app, mine, deleted_tax, json!({"tax_ids": [gone["id"]]})).await;
     assert_eq!(verb(&app, mine, deleted_tax, "open").await.0, StatusCode::BAD_REQUEST, "a deleted tax");
-    for invoice in [empty, unknown_tax, foreign_tax, deleted_tax] {
-        let stored = call(&app, "GET", &format!("{}/{invoice}", path(mine, "invoices")), Value::Null).await.1;
+    for trade in [empty, unknown_tax, foreign_tax, deleted_tax] {
+        let stored = call(&app, "GET", &format!("{}/{trade}", path(mine, "trades")), Value::Null).await.1;
         assert_eq!((stored["status"].clone(), stored["number"].clone()), (json!("draft"), Value::Null), "still a draft");
     }
 
@@ -159,26 +159,26 @@ async fn an_invoice_that_cannot_be_opened_stays_a_draft_and_keeps_its_number_fre
     assert_eq!(verb(&app, mine, good, "open").await.1["number"], "INV-2026-0001", "no number was used up by the ones that failed");
     assert_eq!(verb(&app, mine, good, "open").await.0, StatusCode::CONFLICT, "already open");
     assert_eq!(verb(&app, mine, Uuid::now_v7(), "open").await.0, StatusCode::NOT_FOUND);
-    let theirs_invoice = with_one_line(&app, other, customer, "2026-10-22").await;
-    assert_eq!(verb(&app, mine, theirs_invoice, "open").await.0, StatusCode::NOT_FOUND, "another tenant's invoice");
-    assert_eq!(call(&app, "POST", &format!("/api/v1/tenants/{mine}/invoices/{good}:close"), json!({})).await.0, StatusCode::BAD_REQUEST, "an unknown verb");
+    let theirs_trade = with_one_line(&app, other, customer, "2026-10-22").await;
+    assert_eq!(verb(&app, mine, theirs_trade, "open").await.0, StatusCode::NOT_FOUND, "another tenant's trade");
+    assert_eq!(call(&app, "POST", &format!("/api/v1/tenants/{mine}/trades/{good}:close"), json!({})).await.0, StatusCode::BAD_REQUEST, "an unknown verb");
 }
 
-dual!(an_open_invoice_is_locked);
-async fn an_open_invoice_is_locked(pool: Db) {
+dual!(an_open_trade_is_locked);
+async fn an_open_trade_is_locked(pool: Db) {
     let (mine, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Ada").await);
     let app = app(pool.clone(), mine);
-    let invoice = with_one_line(&app, mine, customer, "2026-10-22").await;
-    verb(&app, mine, invoice, "open").await;
-    let item = format!("{}/{invoice}", path(mine, "invoices"));
+    let trade = with_one_line(&app, mine, customer, "2026-10-22").await;
+    verb(&app, mine, trade, "open").await;
+    let item = format!("{}/{trade}", path(mine, "trades"));
     assert_eq!(call(&app, "PATCH", &item, json!({"comments": "late"})).await.0, StatusCode::CONFLICT);
     assert_eq!(call(&app, "DELETE", &item, Value::Null).await.0, StatusCode::CONFLICT);
-    let line = json!({"invoice_id": invoice, "position": 2, "description": "More", "quantity": "1", "unit_price": 1});
-    assert_eq!(call(&app, "POST", &path(mine, "invoiceLines"), line).await.0, StatusCode::CONFLICT);
+    let line = json!({"trade_id": trade, "position": 2, "description": "More", "quantity": "1", "unit_price": 1});
+    assert_eq!(call(&app, "POST", &path(mine, "tradeLines"), line).await.0, StatusCode::CONFLICT);
 }
 
-dual!(voiding_an_open_invoice_nothing_was_paid_on);
-async fn voiding_an_open_invoice_nothing_was_paid_on(pool: Db) {
+dual!(voiding_an_open_trade_nothing_was_paid_on);
+async fn voiding_an_open_trade_nothing_was_paid_on(pool: Db) {
     let (mine, other, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Other").await, tenant(&pool, "Ada").await);
     let app = app_with(pool.clone(), &[grants(mine), grants(other)].concat(), Some(formats()));
 
@@ -188,31 +188,31 @@ async fn voiding_an_open_invoice_nothing_was_paid_on(pool: Db) {
     let (status, voided) = verb(&app, mine, unpaid, "void").await;
     assert_eq!((status, voided["status"].clone(), voided["number"].clone()), (StatusCode::OK, json!("void"), number), "{voided}");
     assert_eq!(verb(&app, mine, unpaid, "void").await.0, StatusCode::CONFLICT, "void twice");
-    assert_eq!(verb(&app, mine, unpaid, "open").await.0, StatusCode::CONFLICT, "a void invoice is not opened");
+    assert_eq!(verb(&app, mine, unpaid, "open").await.0, StatusCode::CONFLICT, "a void trade is not opened");
 
     let paid = with_one_line(&app, mine, customer, "2026-10-22").await;
     verb(&app, mine, paid, "open").await;
-    Db::query("UPDATE billing_invoices SET amount_paid = 1000000, balance_due = balance_due - 1000000 WHERE id = $1").bind(paid).execute(&pool).await.unwrap();
+    Db::query("UPDATE billing_trades SET amount_paid = 1000000, balance_due = balance_due - 1000000 WHERE id = $1").bind(paid).execute(&pool).await.unwrap();
     assert_eq!(verb(&app, mine, paid, "void").await.0, StatusCode::CONFLICT, "something was paid");
     assert_eq!(verb(&app, mine, Uuid::now_v7(), "void").await.0, StatusCode::NOT_FOUND);
     let theirs = with_one_line(&app, other, customer, "2026-10-22").await;
     verb(&app, other, theirs, "open").await;
-    assert_eq!(verb(&app, mine, theirs, "void").await.0, StatusCode::NOT_FOUND, "another tenant's invoice");
+    assert_eq!(verb(&app, mine, theirs, "void").await.0, StatusCode::NOT_FOUND, "another tenant's trade");
 }
 
-dual!(invoices_opened_at_the_same_time_get_different_numbers);
-async fn invoices_opened_at_the_same_time_get_different_numbers(pool: Db) {
+dual!(trades_opened_at_the_same_time_get_different_numbers);
+async fn trades_opened_at_the_same_time_get_different_numbers(pool: Db) {
     let (mine, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Ada").await);
     let app = app(pool.clone(), mine);
-    let mut invoices = vec![];
+    let mut trades = vec![];
     for _ in 0..10 {
-        invoices.push(with_one_line(&app, mine, customer, "2026-10-22").await);
+        trades.push(with_one_line(&app, mine, customer, "2026-10-22").await);
     }
-    let tasks: Vec<_> = invoices
+    let tasks: Vec<_> = trades
         .into_iter()
-        .map(|invoice| {
+        .map(|trade| {
             let app = app.clone();
-            tokio::spawn(async move { verb(&app, mine, invoice, "open").await })
+            tokio::spawn(async move { verb(&app, mine, trade, "open").await })
         })
         .collect();
     let mut numbers = vec![];
@@ -230,9 +230,9 @@ dual!(the_app_must_give_the_router_its_ids);
 async fn the_app_must_give_the_router_its_ids(pool: Db) {
     let (mine, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Ada").await);
     let without = app_with(pool.clone(), &grants(mine), None);
-    let invoice = with_one_line(&without, mine, customer, "2026-10-22").await;
-    assert_eq!(verb(&without, mine, invoice, "open").await.0, StatusCode::INTERNAL_SERVER_ERROR, "no Formats extension");
-    let stored = call(&without, "GET", &format!("{}/{invoice}", path(mine, "invoices")), Value::Null).await.1;
+    let trade = with_one_line(&without, mine, customer, "2026-10-22").await;
+    assert_eq!(verb(&without, mine, trade, "open").await.0, StatusCode::INTERNAL_SERVER_ERROR, "no Formats extension");
+    let stored = call(&without, "GET", &format!("{}/{trade}", path(mine, "trades")), Value::Null).await.1;
     assert_eq!(stored["status"], "draft", "nothing changed");
 }
 
@@ -240,12 +240,12 @@ dual!(the_verbs_are_guarded_and_documented);
 async fn the_verbs_are_guarded_and_documented(pool: Db) {
     let (mine, customer) = (tenant(&pool, "Clinic").await, tenant(&pool, "Ada").await);
     let full = app(pool.clone(), mine);
-    let invoice = with_one_line(&full, mine, customer, "2026-10-22").await;
-    let read_only = app_with(pool.clone(), &[format!("tenants:read:{mine}"), "invoices:read".into()], Some(formats()));
-    assert_eq!(verb(&read_only, mine, invoice, "open").await.0, StatusCode::FORBIDDEN);
-    assert_eq!(verb(&full, mine, invoice, "open").await.0, StatusCode::OK);
+    let trade = with_one_line(&full, mine, customer, "2026-10-22").await;
+    let read_only = app_with(pool.clone(), &[format!("tenants:read:{mine}"), "trades:read".into()], Some(formats()));
+    assert_eq!(verb(&read_only, mine, trade, "open").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(verb(&full, mine, trade, "open").await.0, StatusCode::OK);
 
     let (_, api) = megh::billing::router().split_for_parts();
-    let item = api.paths.paths.get("/tenants/{tenant_id}/invoices/{id}:{verb}").expect("the verbs are documented");
+    let item = api.paths.paths.get("/tenants/{tenant_id}/trades/{id}:{verb}").expect("the verbs are documented");
     assert!(item.post.as_ref().is_some_and(|operation| operation.security.as_ref().is_some_and(|security| !security.is_empty())));
 }

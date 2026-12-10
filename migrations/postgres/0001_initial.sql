@@ -399,8 +399,8 @@ CREATE TABLE IF NOT EXISTS stocks (
     UNIQUE (tenant_id, product_id)
 );
 
--- Billing: the plans a tenant subscribes to, and its invoicing (docs/TPD-billing.md section 6): taxes, invoices,
--- invoice lines, payments and the counters behind their ids, one tenant's rows keyed by (tenant_id, id).
+-- Billing: the plans a tenant subscribes to, and its invoicing (docs/TPD-billing.md section 6): taxes, trades,
+-- trade lines, payments and the counters behind their ids, one tenant's rows keyed by (tenant_id, id).
 CREATE TABLE IF NOT EXISTS plans (
     id UUID PRIMARY KEY,
     sku TEXT NOT NULL,
@@ -501,7 +501,7 @@ CREATE TABLE IF NOT EXISTS billing_taxes (
 -- A trade between a buyer and a seller, one of them the tenant and the other a client of the tenant or a tenant. Its
 -- stage moves from RFQ to receipt while its id and number stay. A line names a product, a service and its
 -- appointment, or neither.
-CREATE TABLE IF NOT EXISTS billing_invoices (
+CREATE TABLE IF NOT EXISTS billing_trades (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id UUID NOT NULL,
     stage TEXT NOT NULL DEFAULT 'invoice' CHECK (stage IN ('rfq', 'quote', 'order', 'invoice', 'receipt')),
@@ -532,17 +532,17 @@ CREATE TABLE IF NOT EXISTS billing_invoices (
     deliver_to JSONB,
     PRIMARY KEY (tenant_id, id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_number ON billing_invoices (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS billing_invoices_draft_number ON billing_invoices (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_owed ON billing_invoices (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_buyer ON billing_invoices (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_seller ON billing_invoices (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_invoices_reference ON billing_invoices (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_trades_number ON billing_trades (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS billing_trades_draft_number ON billing_trades (tenant_id, draft_number) WHERE draft_number IS NOT NULL AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_owed ON billing_trades (tenant_id, due_date) WHERE stage = 'invoice' AND status = 'sent' AND balance_due > 0 AND deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_buyer ON billing_trades (buyer_kind, buyer_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_seller ON billing_trades (seller_kind, seller_id, due_date) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trades_reference ON billing_trades (tenant_id, reference) WHERE reference <> '' AND deleted_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS billing_invoice_lines (
+CREATE TABLE IF NOT EXISTS billing_trade_lines (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id UUID NOT NULL,
-    invoice_id UUID NOT NULL,
+    trade_id UUID NOT NULL,
     position INT NOT NULL,
     product_id UUID,
     service_id UUID,
@@ -558,16 +558,16 @@ CREATE TABLE IF NOT EXISTS billing_invoice_lines (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, id),
-    FOREIGN KEY (tenant_id, invoice_id) REFERENCES billing_invoices (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, trade_id) REFERENCES billing_trades (tenant_id, id) ON DELETE CASCADE,
     FOREIGN KEY (tenant_id, service_id) REFERENCES services (tenant_id, id),
     FOREIGN KEY (tenant_id, appointment_id) REFERENCES appointments (tenant_id, id),
     CHECK (num_nonnulls(product_id, service_id) <= 1)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_lines_invoice ON billing_invoice_lines (tenant_id, invoice_id, position) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_trade_lines_trade ON billing_trade_lines (tenant_id, trade_id, position) WHERE deleted_at IS NULL;
 -- The history of trades and their lines: every state each has been in, with the same columns and a history_id of its
 -- own (a UUID v7, so in the order written). A ledger: rows are added by the changes themselves and never changed or
 -- deleted, and nothing references the trade, so the history outlives it.
-CREATE TABLE IF NOT EXISTS billing_invoice_history (
+CREATE TABLE IF NOT EXISTS billing_trade_history (
     history_id UUID NOT NULL,
     tenant_id UUID NOT NULL,
     id UUID NOT NULL,
@@ -599,12 +599,12 @@ CREATE TABLE IF NOT EXISTS billing_invoice_history (
     deliver_to JSONB,
     PRIMARY KEY (tenant_id, history_id)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_history_trade ON billing_invoice_history (tenant_id, id, history_id);
-CREATE TABLE IF NOT EXISTS billing_invoice_line_history (
+CREATE INDEX IF NOT EXISTS billing_trade_history_trade ON billing_trade_history (tenant_id, id, history_id);
+CREATE TABLE IF NOT EXISTS billing_trade_line_history (
     history_id UUID NOT NULL,
     tenant_id UUID NOT NULL,
     id UUID NOT NULL,
-    invoice_id UUID NOT NULL,
+    trade_id UUID NOT NULL,
     position INT NOT NULL,
     product_id UUID,
     service_id UUID,
@@ -621,22 +621,22 @@ CREATE TABLE IF NOT EXISTS billing_invoice_line_history (
     deleted_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, history_id)
 );
-CREATE INDEX IF NOT EXISTS billing_invoice_line_history_trade ON billing_invoice_line_history (tenant_id, invoice_id, history_id);
+CREATE INDEX IF NOT EXISTS billing_trade_line_history_trade ON billing_trade_line_history (tenant_id, trade_id, history_id);
 CREATE OR REPLACE FUNCTION megh_ledger_unchanged() RETURNS TRIGGER AS $$
 BEGIN
     RAISE EXCEPTION 'the history of % is not changed', TG_TABLE_NAME;
 END;
 $$ LANGUAGE plpgsql;
-CREATE OR REPLACE TRIGGER billing_invoice_history_unchanged BEFORE UPDATE OR DELETE ON billing_invoice_history
+CREATE OR REPLACE TRIGGER billing_trade_history_unchanged BEFORE UPDATE OR DELETE ON billing_trade_history
     FOR EACH ROW EXECUTE FUNCTION megh_ledger_unchanged();
-CREATE OR REPLACE TRIGGER billing_invoice_line_history_unchanged BEFORE UPDATE OR DELETE ON billing_invoice_line_history
+CREATE OR REPLACE TRIGGER billing_trade_line_history_unchanged BEFORE UPDATE OR DELETE ON billing_trade_line_history
     FOR EACH ROW EXECUTE FUNCTION megh_ledger_unchanged();
 
--- One payment pays one invoice; a refund is kept on the payment.
+-- One payment pays one trade; a refund is kept on the payment.
 CREATE TABLE IF NOT EXISTS billing_payments (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
     id UUID NOT NULL,
-    invoice_id UUID NOT NULL,
+    trade_id UUID NOT NULL,
     number TEXT,
     date DATE NOT NULL,
     amount BIGINT NOT NULL CHECK (amount > 0),
@@ -648,17 +648,17 @@ CREATE TABLE IF NOT EXISTS billing_payments (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, id),
-    FOREIGN KEY (tenant_id, invoice_id) REFERENCES billing_invoices (tenant_id, id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id, trade_id) REFERENCES billing_trades (tenant_id, id) ON DELETE CASCADE,
     CHECK (refunded >= 0 AND refunded <= amount)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS billing_payments_number ON billing_payments (tenant_id, number) WHERE number IS NOT NULL AND deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS billing_payments_invoice ON billing_payments (tenant_id, invoice_id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS billing_payments_trade ON billing_payments (tenant_id, trade_id) WHERE deleted_at IS NULL;
 
--- The running count behind the ids of invoices and payments: one row per tenant, kind of document and scope (the date
+-- The running count behind the ids of trades and payments: one row per tenant, kind of document and scope (the date
 -- part of the id, so a new year starts again at 1). `next` is the next number plus one, as the first one given is 1.
 CREATE TABLE IF NOT EXISTS billing_counters (
     tenant_id UUID NOT NULL REFERENCES tenants (id) ON DELETE CASCADE,
-    document TEXT NOT NULL CHECK (document IN ('invoice', 'payment', 'draft')),
+    document TEXT NOT NULL CHECK (document IN ('trade', 'payment', 'draft')),
     scope TEXT NOT NULL,
     next BIGINT NOT NULL CHECK (next >= 2),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),

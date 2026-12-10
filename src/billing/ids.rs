@@ -1,4 +1,4 @@
-//! The ids of invoices and payments (`INV-2026-0001`). The app supplies an `Ids` function; its result is stored as a
+//! The ids of trades and payments (`INV-2026-0001`). The app supplies an `Ids` function; its result is stored as a
 //! `Name` like any other. `Numbering` is the ready-made format: prefix, separator, an optional date part and a
 //! zero-padded sequence. A counter row per tenant, kind of document and scope numbers them; no format is stored.
 
@@ -17,7 +17,7 @@ const NAME_LENGTH: usize = 255;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum Numbered {
-    Invoice,
+    Trade,
     Payment,
     Draft,
 }
@@ -116,19 +116,19 @@ pub async fn issue<I: Ids + ?Sized>(connection: &mut Tx, tenant_id: Uuid, docume
     Ok(ids.id(on, sequence))
 }
 
-/// The ids of a tenant's invoices and payments, given to the billing router by the app as an axum `Extension`:
-/// `.layer(Extension(Formats::new(invoice_ids, payment_ids)))`.
+/// The ids of a tenant's trades and payments, given to the billing router by the app as an axum `Extension`:
+/// `.layer(Extension(Formats::new(trade_ids, payment_ids)))`.
 #[derive(Clone)]
 pub struct Formats {
-    pub invoice: Arc<dyn Ids + Send + Sync>,
+    pub trade: Arc<dyn Ids + Send + Sync>,
     pub payment: Arc<dyn Ids + Send + Sync>,
     pub draft: Arc<dyn Ids + Send + Sync>,
 }
 
 impl Formats {
     /// Drafts are numbered `D-2026-0001`; `with_drafts` replaces that.
-    pub fn new(invoice: impl Ids + Send + Sync + 'static, payment: impl Ids + Send + Sync + 'static) -> Self {
-        Self { invoice: Arc::new(invoice), payment: Arc::new(payment), draft: Arc::new(drafts()) }
+    pub fn new(trade: impl Ids + Send + Sync + 'static, payment: impl Ids + Send + Sync + 'static) -> Self {
+        Self { trade: Arc::new(trade), payment: Arc::new(payment), draft: Arc::new(drafts()) }
     }
 
     pub fn with_drafts(self, draft: impl Ids + Send + Sync + 'static) -> Self {

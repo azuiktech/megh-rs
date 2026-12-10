@@ -1,4 +1,4 @@
-//! Payment: money received for one invoice (a receipt). A refund is kept on the payment, as HubSpot does.
+//! Payment: money received for one trade (a receipt). A refund is kept on the payment, as HubSpot does.
 
 use axum::extract::State;
 use axum::Extension;
@@ -35,7 +35,7 @@ pub struct Payment {
     pub tenant_id: Uuid,
     #[serde(default = "Uuid::now_v7")]
     pub id: Uuid,
-    pub invoice_id: Uuid,
+    pub trade_id: Uuid,
     /// Made by the app's `Ids` when the payment is recorded.
     #[schema(value_type = Option<String>)]
     pub number: Option<Name>,

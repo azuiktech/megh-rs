@@ -16,9 +16,9 @@ pub mod draft;
 pub mod history;
 pub mod ids;
 pub mod lifecycle;
-pub mod invoice;
+pub mod trade;
 pub mod payment;
-pub mod invoice_line;
+pub mod trade_line;
 pub use api::{openapi, router};
 pub mod tax;
 pub mod totals;
@@ -32,14 +32,14 @@ mod api {
 
     #[derive(OpenApi)]
     #[openapi(
-        info(title = "megh billing", description = "Taxes, invoices and payments."),
+        info(title = "megh billing", description = "Taxes, trades and payments."),
         tags(
             (name = "taxes", description = "Percentage taxes a line can carry."),
-            (name = "invoices", description = "A trade between a buyer and a seller, one of them the tenant, from the RFQ to the receipt: its `stage` moves `rfq`, `quote`, `order`, `invoice`, `receipt` while its id and number stay. A draft is changed by the side whose move it is; `:send` sends it and the other side answers with `:revise`, `:accept` or `:decline`."),
-            (name = "invoiceLines", description = "The products and services of a trade, with quantity, unit price (none on an RFQ), discount and taxes. Changed only while the trade is a draft."),
-            (name = "invoiceHistory", description = "Every state of every trade, oldest first: the trade's columns as they stood and a `history_id`. Read only; filter by `id`, `stage`, `status`, `updated_at` and any other field."),
-            (name = "invoiceLineHistory", description = "Every state of every trade line, oldest first, the same way. Read only."),
-            (name = "payments", description = "Money received for a sent invoice, by cash, cheque, card or bank transfer; a refund is the `refunded` part of the payment."),
+            (name = "trades", description = "A trade between a buyer and a seller, one of them the tenant, from the RFQ to the receipt: its `stage` moves `rfq`, `quote`, `order`, `invoice`, `receipt` while its id and number stay. A draft is changed by the side whose move it is; `:send` sends it and the other side answers with `:revise`, `:accept` or `:decline`."),
+            (name = "tradeLines", description = "The products and services of a trade, with quantity, unit price (none on an RFQ), discount and taxes. Changed only while the trade is a draft."),
+            (name = "tradeHistory", description = "Every state of every trade, oldest first: the trade's columns as they stood and a `history_id`. Read only; filter by `id`, `stage`, `status`, `updated_at` and any other field."),
+            (name = "tradeLineHistory", description = "Every state of every trade line, oldest first, the same way. Read only."),
+            (name = "payments", description = "Money received for a sent trade, by cash, cheque, card or bank transfer; a refund is the `refunded` part of the payment."),
         ),
         modifiers(&SignedIn),
         security(("session" = []), ("bearer" = [])),
@@ -54,8 +54,8 @@ mod api {
     /// All billing routes, to be nested under a prefix such as `/api/v1`, each documented with its grants.
     pub fn router() -> OpenApiRouter<AppContext> {
         let mut router = OpenApiRouter::with_openapi(Billing::openapi())
-            .merge(super::invoice::routes())
-            .merge(super::invoice_line::routes())
+            .merge(super::trade::routes())
+            .merge(super::trade_line::routes())
             .merge(super::history::routes())
             .merge(super::payment::routes())
             .merge(super::tax::routes());

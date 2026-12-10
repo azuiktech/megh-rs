@@ -83,7 +83,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<Product>))),
 )]
-async fn list(
+pub(crate) async fn list(
     State(ctx): State<AppContext>,
     Input(request): Input<ListRequest>,
 ) -> ApiResult<Page<Product>> {

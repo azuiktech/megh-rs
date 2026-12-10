@@ -19,6 +19,7 @@ const NAME_LENGTH: usize = 255;
 pub enum Numbered {
     Invoice,
     Payment,
+    Draft,
 }
 
 /// How an id is made from the app's function.
@@ -121,10 +122,21 @@ pub async fn issue<I: Ids + ?Sized>(connection: &mut Tx, tenant_id: Uuid, docume
 pub struct Formats {
     pub invoice: Arc<dyn Ids + Send + Sync>,
     pub payment: Arc<dyn Ids + Send + Sync>,
+    pub draft: Arc<dyn Ids + Send + Sync>,
 }
 
 impl Formats {
+    /// Drafts are numbered `D-2026-0001`; `with_drafts` replaces that.
     pub fn new(invoice: impl Ids + Send + Sync + 'static, payment: impl Ids + Send + Sync + 'static) -> Self {
-        Self { invoice: Arc::new(invoice), payment: Arc::new(payment) }
+        Self { invoice: Arc::new(invoice), payment: Arc::new(payment), draft: Arc::new(drafts()) }
     }
+
+    pub fn with_drafts(self, draft: impl Ids + Send + Sync + 'static) -> Self {
+        Self { draft: Arc::new(draft), ..self }
+    }
+}
+
+/// `D-2026-0001`: a draft's number, before it is sent.
+pub fn drafts() -> Numbering {
+    Numbering { prefix: "D".into(), separator: "-".into(), middle: Middle::Year, padding: 4 }
 }

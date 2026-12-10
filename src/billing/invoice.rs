@@ -4,6 +4,8 @@
 //! the first send and fixes its totals, and the other side answers with `:revise`, `:accept` or `:decline`. Whether
 //! it is paid or overdue follows from `amount_paid`, `balance_due` and `due_date`.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::routing::post;
 use axum::Extension;
@@ -18,7 +20,7 @@ use validator::Validate;
 
 use super::draft::{ensure_draft, refuse_changes, Document, Lock};
 use super::history;
-use super::ids::Formats;
+use super::ids::{self, Formats, Ids, Numbered};
 use super::lifecycle;
 use super::value::{Currency, Micros};
 use crate::auth::crud;
@@ -113,6 +115,10 @@ pub struct Invoice {
     /// Made by the app's `Ids` on the first send, and kept from the RFQ to the receipt.
     #[schema(value_type = Option<String>)]
     pub number: Option<Name>,
+    /// Given when the trade is created, from its own run (`D-2026-0001`), and kept.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, read_only)]
+    pub draft_number: Option<Name>,
     pub date: NaiveDate,
     /// When payment is due; before the invoice stage, how long the trade's offer stands.
     pub due_date: NaiveDate,
@@ -261,7 +267,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Invoice)), (status = 400), (status = 404), (status = 409)),
 )]
-async fn act(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(action): Input<Action>) -> ApiResult<Invoice> {
+pub(crate) async fn act(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(action): Input<Action>) -> ApiResult<Invoice> {
     match action.verb {
         Verb::Send => lifecycle::send(&ctx.pool, &formats, &action.key).await,
         Verb::Void => lifecycle::void(&ctx.pool, &action.key).await,
@@ -281,7 +287,7 @@ async fn act(State(ctx): State<AppContext>, Extension(formats): Extension<Format
     ),
     responses((status = 200, body = inline(Page<Invoice>))),
 )]
-async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<Invoice>> {
+pub(crate) async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<Invoice>> {
     crud::list(&ctx.pool, &request).await
 }
 
@@ -292,7 +298,7 @@ async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>)
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Invoice)), (status = 404)),
 )]
-async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Invoice> {
+pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Invoice> {
     crud::get(&ctx.pool, &key).await
 }
 
@@ -304,11 +310,13 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = Invoice,
     responses((status = 200, body = inline(Invoice)), (status = 400), (status = 409)),
 )]
-async fn create(State(ctx): State<AppContext>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
+async fn create(State(ctx): State<AppContext>, formats: Option<Extension<Formats>>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
     check(&data)?;
+    let drafts = formats.map_or_else(|| Arc::new(ids::drafts()) as Arc<dyn Ids + Send + Sync>, |Extension(formats)| formats.draft);
     let mut transaction = ctx.pool.begin().await?;
     ensure_party(&mut transaction, &data).await?;
-    let created = crud::create(&mut transaction, data, None).await?;
+    let draft_number = ids::issue(&mut transaction, data.tenant_id, Numbered::Draft, data.date, drafts.as_ref()).await?;
+    let created = crud::create(&mut transaction, Invoice { draft_number: Some(draft_number), ..data }, None).await?;
     history::invoice(&mut transaction, created.tenant_id, created.id).await?;
     transaction.commit().await?;
     Ok(created)
@@ -328,6 +336,7 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<Invoice>) -> 
     let current: Invoice = crud::get(&mut transaction, &Key { tenant_id: body.tenant_id, id: body.id }).await?;
     let kept = (body.status, body.stage, body.sent_by, &body.number) == (current.status, current.stage, current.sent_by, &current.number);
     kept.then_some(()).ok_or_else(|| ApiError::BadRequest("only a verb changes the status, stage, sent_by or number".into()))?;
+    let body = Invoice { draft_number: current.draft_number, ..body };
     ensure_party(&mut transaction, &body).await?;
     let replaced = crud::replace(&mut transaction, body, None).await?;
     history::invoice(&mut transaction, replaced.tenant_id, replaced.id).await?;
@@ -347,7 +356,7 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<Invoice>) -> 
 async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Invoice> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Invoice>(&mut transaction, body.key.tenant_id, body.key.id, Lock::Update).await?;
-    refuse_changes(&body, &["status", "stage", "sent_by", "number", "buyer_id", "buyer_kind", "seller_id", "seller_kind"])?;
+    refuse_changes(&body, &["status", "stage", "sent_by", "number", "draft_number", "buyer_id", "buyer_kind", "seller_id", "seller_kind"])?;
     let patched: Invoice = crud::patch(&mut transaction, body, None).await?;
     history::invoice(&mut transaction, patched.tenant_id, patched.id).await?;
     transaction.commit().await?;

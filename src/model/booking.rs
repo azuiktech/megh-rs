@@ -14,6 +14,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::{ClientKey, is, listing, one, request, the_client};
+use crate::booking::value::Attributes;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key};
 use crate::booking::appointment::{self, Action, Appointment, Status, Verb};
 use crate::booking::availability::{self, Client, Party, Placed, Slot};
@@ -94,6 +95,8 @@ pub struct Booked {
     pub starts_at: DateTime<FixedOffset>,
     pub ends_at: DateTime<FixedOffset>,
     pub status: Status,
+    #[schema(value_type = Object)]
+    pub attributes: Attributes,
 }
 
 pub fn routes() -> OpenApiRouter<AppContext> {
@@ -229,5 +232,5 @@ fn moved(placed: &Placed) -> Map<String, Value> {
 
 /// The appointment, its times in `offset`.
 fn shown(appointment: Appointment, offset: &FixedOffset) -> Json<Booked> {
-    Json(Booked { starts_at: appointment.starts_at.with_timezone(offset), ends_at: appointment.ends_at.with_timezone(offset), status: appointment.status })
+    Json(Booked { starts_at: appointment.starts_at.with_timezone(offset), ends_at: appointment.ends_at.with_timezone(offset), status: appointment.status, attributes: appointment.attributes })
 }

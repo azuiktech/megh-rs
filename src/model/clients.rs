@@ -12,6 +12,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::{ClientKey, clients, one, request};
+use crate::booking::value::Attributes;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key};
 use crate::booking::client::{self, Client};
 
@@ -40,6 +41,8 @@ pub struct ClientSummary {
     pub email: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone: Option<String>,
+    #[schema(value_type = Object)]
+    pub attributes: Attributes,
 }
 
 impl From<Client> for ClientSummary {
@@ -50,6 +53,7 @@ impl From<Client> for ClientSummary {
             last_name: client.last_name.to_string(),
             email: contact.email.map(|email| email.to_string()),
             phone: contact.mobile_phone.or(contact.work_phone).or(contact.home_phone).map(|phone| phone.to_string()),
+            attributes: client.attributes,
         }
     }
 }

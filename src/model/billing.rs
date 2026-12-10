@@ -22,6 +22,7 @@ use crate::billing::value::PaymentMethod;
 use crate::booking::product::{self, Product};
 use crate::booking::service::{self, Service};
 use crate::booking::stock;
+use crate::booking::value::Attributes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -53,6 +54,8 @@ pub struct CatalogEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<String>,
     pub description: String,
+    #[schema(value_type = Object)]
+    pub attributes: Attributes,
 }
 
 #[derive(Debug, Deserialize, Validate, ToSchema)]
@@ -106,6 +109,7 @@ fn service_entry(service: Service) -> CatalogEntry {
         on_hand: None,
         duration: Some(format!("{}m", length.as_secs() / 60)),
         description: service.description,
+        attributes: service.attributes,
     }
 }
 
@@ -137,5 +141,6 @@ async fn product_entry(ctx: &AppContext, product: Product) -> ApiResult<CatalogE
         on_hand: Some(on_hand),
         duration: None,
         description: product.description,
+        attributes: product.attributes,
     })
 }

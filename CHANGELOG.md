@@ -10,7 +10,7 @@ Format:
 ```
 
 ## 2026-12-10
-- Model tools: `megh::model::router()`, 11 tools that map one request onto existing operations and take or answer no id; a per-tenant client identity; draft invoices numbered `D-2026-0001` (PR #NNN, issue #349)
+- Model tools: `megh::model::router()`, 11 tools that map one request onto existing operations and take or answer no id; a per-tenant client identity; draft invoices numbered `D-2026-0001` (PR #351, issue #349)
 
 ## 2026-12-06
 - Trades from RFQ to receipt: one `Invoice` with one id and one number moves through `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`) between `buyer_*` and `seller_*` (a client or a tenant), with `sent_by` and statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept), `:revise`, `:accept`, `:decline`, `:void`; accepting a quote expires the buyer's other quotes with the same `reference`; unpriced lines on an RFQ; a paid invoice becomes a receipt. Every state of a trade and its lines is kept in the read-only ledgers `billing_invoice_history` and `billing_invoice_line_history` (same columns plus a UUID v7 `history_id`; triggers refuse updates and deletes), read through `GET /tenants/{t}/invoiceHistory` and `/invoiceLineHistory` with AIP-160 filters. Breaking: `kind`, `party_id`, `party_kind` and the `open` status are removed (PR #348)

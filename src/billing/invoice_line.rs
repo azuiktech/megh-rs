@@ -86,7 +86,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<InvoiceLine>))),
 )]
-async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<InvoiceLine>> {
+pub(crate) async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<InvoiceLine>> {
     crud::list(&ctx.pool, &request).await
 }
 
@@ -109,7 +109,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = InvoiceLine,
     responses((status = 200, body = inline(InvoiceLine)), (status = 400), (status = 409)),
 )]
-async fn create(State(ctx): State<AppContext>, Input(data): Input<InvoiceLine>) -> ApiResult<InvoiceLine> {
+pub(crate) async fn create(State(ctx): State<AppContext>, Input(data): Input<InvoiceLine>) -> ApiResult<InvoiceLine> {
     let mut transaction = ctx.pool.begin().await?;
     in_draft_invoice(&mut transaction, &data).await?;
     let created = crud::create(&mut transaction, data, None).await?;
@@ -148,7 +148,7 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<InvoiceLine>)
     request_body = Object,
     responses((status = 200, body = inline(InvoiceLine)), (status = 400), (status = 404), (status = 409)),
 )]
-async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<InvoiceLine> {
+pub(crate) async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<InvoiceLine> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<InvoiceLine>(&mut transaction, body.key.tenant_id, body.key.id).await?;
     refuse_changes(&body, &["invoice_id"])?;
@@ -165,7 +165,7 @@ async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> Ap
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(InvoiceLine)), (status = 404), (status = 409)),
 )]
-async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<InvoiceLine> {
+pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<InvoiceLine> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<InvoiceLine>(&mut transaction, key.tenant_id, key.id).await?;
     let deleted = crud::delete(&mut transaction, &key, None).await?;

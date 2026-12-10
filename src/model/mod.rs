@@ -4,6 +4,7 @@
 mod billing;
 mod booking;
 mod clients;
+mod trades;
 
 use axum::extract::State;
 use chrono::NaiveDate;
@@ -25,7 +26,7 @@ const FOUND: u16 = 20;
 
 /// megh's model tools, each named as its function. Bound only by an app that merges them.
 pub fn router() -> OpenApiRouter<AppContext> {
-    booking::routes().merge(clients::routes()).merge(billing::routes())
+    booking::routes().merge(clients::routes()).merge(billing::routes()).merge(trades::routes())
 }
 
 /// A client named by its fields; the tenant's client identity says which fields name one.
@@ -97,4 +98,10 @@ fn one<T>(found: Vec<T>, what: &str, label: impl Fn(&T) -> String) -> ApiResult<
 fn money(micros: Micros, currency: &Currency) -> String {
     let money = crate::money::from_micros(micros.into(), currency.as_ref()).expect("a Currency is an ISO 4217 code");
     format!("{:.*} {}", money.currency().exponent as usize, money.amount(), money.currency().iso_alpha_code)
+}
+
+/// `amount` of the currency in millionths, as megh stores it.
+fn micros(amount: rust_decimal::Decimal, currency: &Currency) -> ApiResult<i64> {
+    let currency = crate::money::iso::find(currency.as_ref()).ok_or_else(|| ApiError::BadRequest(format!("{} is not a currency", currency.as_ref())))?;
+    crate::money::to_micros(&crate::money::Money::from_decimal(amount, currency)).map_err(|error| ApiError::BadRequest(format!("amount: {error}")))
 }

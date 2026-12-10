@@ -97,7 +97,7 @@ pub(crate) async fn list(
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Product)), (status = 404)),
 )]
-async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Product> {
+pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Product> {
     crud::get(&ctx.pool, &key).await
 }
 

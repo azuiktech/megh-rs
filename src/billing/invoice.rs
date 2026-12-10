@@ -310,7 +310,7 @@ pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -
     request_body = Invoice,
     responses((status = 200, body = inline(Invoice)), (status = 400), (status = 409)),
 )]
-async fn create(State(ctx): State<AppContext>, formats: Option<Extension<Formats>>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
+pub(crate) async fn create(State(ctx): State<AppContext>, formats: Option<Extension<Formats>>, Input(data): Input<Invoice>) -> ApiResult<Invoice> {
     check(&data)?;
     let drafts = formats.map_or_else(|| Arc::new(ids::drafts()) as Arc<dyn Ids + Send + Sync>, |Extension(formats)| formats.draft);
     let mut transaction = ctx.pool.begin().await?;

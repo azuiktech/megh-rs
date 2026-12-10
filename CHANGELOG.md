@@ -10,6 +10,7 @@ Format:
 ```
 
 ## 2026-12-10
+- Model trade tools: `create_trade`, `change_trade_lines`; `update_invoice` and `search_invoices` renamed `update_trade` (with `revise`) and `search_trades` (by stage and reference); answers carry stage, reference and lines (PR #353, issue #352)
 - Model tools: `megh::model::router()`, 11 tools that map one request onto existing operations and take or answer no id; a per-tenant client identity; draft invoices numbered `D-2026-0001` (PR #351, issue #349)
 
 ## 2026-12-06

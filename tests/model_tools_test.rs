@@ -299,16 +299,23 @@ async fn client_identity_is_the_tenants_preference(pool: Db) {
 
 // --- Products and trades ---
 
-dual!(search_products_by_sku_or_name_with_stock);
-async fn search_products_by_sku_or_name_with_stock(pool: Db) {
+dual!(search_catalog_finds_products_and_services);
+async fn search_catalog_finds_products_and_services(pool: Db) {
     let clinic = Clinic::new(pool).await;
-    let oil = json!([{"sku": "OIL-01", "name": "Lavender oil", "price": "12.00 USD", "on_hand": "0"}]);
+    let oil = json!({"kind": "product", "name": "Lavender oil", "price": "12.00 USD", "sku": "OIL-01", "on_hand": "0", "description": ""});
+    let float = json!({"kind": "service", "name": "Float", "price": "50.00 USD", "duration": "60m", "description": ""});
 
-    let (status, by_sku, _) = clinic.tool("search_products", json!({"sku": "OIL-01"})).await;
-    assert_eq!((status, by_sku), (StatusCode::OK, oil.clone()));
-    let (status, by_name, _) = clinic.tool("search_products", json!({"name": "Lavender oil"})).await;
-    assert_eq!((status, by_name), (StatusCode::OK, oil));
-    let (status, none, _) = clinic.tool("search_products", json!({"sku": "NONE"})).await;
+    let (status, all, _) = clinic.tool("search_catalog", json!({})).await;
+    assert_eq!((status, all), (StatusCode::OK, json!([oil.clone(), float.clone()])), "products, then services");
+    let (_, by_sku, _) = clinic.tool("search_catalog", json!({"sku": "OIL-01"})).await;
+    assert_eq!(by_sku, json!([oil.clone()]), "a SKU names a product only");
+    let (_, by_name, _) = clinic.tool("search_catalog", json!({"name": "Float"})).await;
+    assert_eq!(by_name, json!([float.clone()]));
+    let (_, services, _) = clinic.tool("search_catalog", json!({"kind": "service"})).await;
+    assert_eq!(services, json!([float]));
+    let (_, products, _) = clinic.tool("search_catalog", json!({"kind": "product", "name": "Lavender oil"})).await;
+    assert_eq!(products, json!([oil]));
+    let (status, none, _) = clinic.tool("search_catalog", json!({"name": "None"})).await;
     assert_eq!((status, none), (StatusCode::OK, json!([])));
 }
 
@@ -333,7 +340,7 @@ async fn update_trade_sends_a_draft_named_by_its_draft_number(pool: Db) {
     let (status, sent, _) = clinic.tool("update_trade", json!({"trade": "D-2026-0001", "action": "send"})).await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     let line = json!({"position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": "80.00 USD", "total": "120.00 USD"});
-    let expected = json!({"number": "INV-2026-0001", "draft_number": "D-2026-0001", "stage": "invoice", "status": "sent", "date": "2026-10-22", "due_date": "2026-11-21", "total": "120.00 USD", "balance_due": "120.00 USD", "lines": [line]});
+    let expected = json!({"number": "INV-2026-0001", "draft_number": "D-2026-0001", "stage": "invoice", "status": "sent", "sent_by": "seller", "date": "2026-10-22", "due_date": "2026-11-21", "total": "120.00 USD", "balance_due": "120.00 USD", "lines": [line]});
     assert_eq!(sent, expected, "an empty reference and a line without a SKU leave them out");
 
     let (status, voided, _) = clinic.tool("update_trade", json!({"trade": "INV-2026-0001", "action": "void"})).await;
@@ -421,15 +428,17 @@ async fn a_purchase_goes_from_rfq_to_invoice_through_the_tools(pool: Db) {
         clinic.tool("change_trade_lines", body)
     };
 
-    assert_eq!(act("send").await.1["status"], "sent");
+    let asked = act("send").await.1;
+    assert_eq!((asked["status"].clone(), asked["sent_by"].clone()), (json!("sent"), json!("buyer")), "{asked}");
     let quoting = act("accept").await.1;
+    assert_eq!(quoting["sent_by"], "buyer", "who sent last stays until the next send: {quoting}");
     assert_eq!((quoting["stage"].clone(), quoting["status"].clone()), (json!("quote"), json!("draft")), "{quoting}");
     let (status, priced, _) = change(json!({"set": [{"position": 1, "unit_price": "12.00"}]})).await;
     assert_eq!((status, lines(&priced)), (StatusCode::OK, vec![json!([1, "OIL-01", "Lavender oil", "10", "12.00 USD"])]), "{priced}");
     assert_eq!(act("send").await.1["total"], "120.00 USD");
 
     let countering = act("revise").await.1;
-    assert_eq!((countering["stage"].clone(), countering["status"].clone()), (json!("quote"), json!("draft")), "a counter-offer: {countering}");
+    assert_eq!((countering["stage"].clone(), countering["status"].clone(), countering["sent_by"].clone()), (json!("quote"), json!("draft"), json!("seller")), "a counter-offer: {countering}");
     let counter = json!({"set": [{"position": 1, "unit_price": "10.00"}], "add": [{"description": "Delivery", "quantity": "1", "unit_price": "5.00"}]});
     let (status, countered, _) = change(counter).await;
     assert_eq!(status, StatusCode::OK, "{countered}");
@@ -465,7 +474,7 @@ fn each_tool_is_named_as_its_function() {
     let spec = serde_json::to_value(spec).unwrap();
     let tools = [
         "find_open_times", "book_appointment", "reschedule_appointment", "update_appointment", "search_appointments",
-        "find_client", "save_client", "search_products", "search_trades", "record_payment", "update_trade", "create_trade",
+        "find_client", "save_client", "search_catalog", "search_trades", "record_payment", "update_trade", "create_trade",
         "change_trade_lines",
     ];
     tools.iter().for_each(|name| {

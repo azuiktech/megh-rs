@@ -145,14 +145,13 @@ pub fn routes() -> OpenApiRouter<AppContext> {
 #[utoipa::path(post, path = "/tenants/{tenant_id}/tools/create_trade", tag = "invoices", params(("tenant_id" = Uuid, Path)),
     request_body = CreateTrade, responses((status = 200, body = Trade), (status = 400), (status = 404), (status = 409)))]
 async fn create_trade(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(new): Input<CreateTrade>) -> ApiResult<Json<Trade>> {
-    let (other, client_buys) = match (&new.buyer, &new.seller) {
-        (Some(buyer), None) => Ok((buyer, true)),
-        (None, Some(seller)) => Ok((seller, false)),
+    let (other, client_side, tenant_side) = match (&new.buyer, &new.seller) {
+        (Some(buyer), None) => Ok((buyer, "buyer", "seller")),
+        (None, Some(seller)) => Ok((seller, "seller", "buyer")),
         _ => Err(ApiError::BadRequest("name the buyer or the seller; the tenant is the other side".into())),
     }?;
     let client = the_client(&ctx, new.tenant_id, other).await?;
     let lines = try_join_all(new.lines.iter().map(|line| line_fields(&ctx, new.tenant_id, line, &new.currency))).await?;
-    let (client_side, tenant_side) = [("buyer", "seller"), ("seller", "buyer")][usize::from(!client_buys)];
     let trade = json!({"tenant_id": new.tenant_id, "stage": new.stage, "status": "draft", "reference": new.reference, "date": new.date,
         "due_date": new.due_date, "currency": new.currency, format!("{client_side}_kind"): "client", format!("{client_side}_id"): client.id,
         format!("{tenant_side}_kind"): "tenant", format!("{tenant_side}_id"): new.tenant_id});

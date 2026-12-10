@@ -20,7 +20,7 @@ Decided by the user (2026-12-09, 2026-12-10):
 - `src/model/mod.rs`: `router()`; `ClientKey`, matched by the tenant's client identity as an AIP-160 filter on the clients list (a phone matches any of the client's phones); `one()`: none is a 404, several a 409 listing them.
 - `src/model/booking.rs`: `find_open_times`, `book_appointment`, `reschedule_appointment`, `update_appointment`, `search_appointments`; open times follow the `slots:search` pages.
 - `src/model/clients.rs`: `find_client`, `save_client` (a new client's `name` is its first and last name).
-- `src/model/billing.rs`: `search_products`, `record_payment` (dated today; takes `trade`, answers `TradeSummary`).
+- `src/model/billing.rs`: `search_catalog`, `record_payment` (dated today; takes `trade`, answers `TradeSummary`).
 - `src/model/trades.rs`: `create_trade`, `change_trade_lines`, `update_trade`, `search_trades`; `TradeSummary`, `TradeLineSummary`. A draft's line totals are worked out when it is sent, as for any trade.
 - `src/tenant/model.rs`: `ClientField`, `ClientIdentity`, `set_client_identity`, `client_identity`; column `tenants.client_identity`.
 - `src/billing/ids.rs`, `src/billing/trade.rs`: `Numbered::Draft`, `Formats::draft`, `Formats::with_drafts`, `ids::drafts()`; column `draft_number` on `billing_trades` (unique per tenant) and its history; a PUT keeps it, a PATCH of it is refused; the counters' `document` may be `draft`.
@@ -69,7 +69,7 @@ fn one<T>(page: Page<T>) -> ApiResult<T>;          // none: 404; several: 409 li
 | `search_appointments` | `client`, `from?`, `to?` | clients list, appointments list | `[Booked]` |
 | `find_client` | `client` | clients list | `[{first_name, last_name, email, phone}]` |
 | `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone}` |
-| `search_products` | `sku?`, `name?` | products list, products `:stock` | `[{sku, name, price, on_hand}]` |
+| `search_catalog` | `kind?`: product, service; `sku?` (products only), `name?` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description}]`: products, then services; a service's duration is its steps together, such as `45m` |
 | `record_payment` | `trade` (its number or draft number), `amount`, `method` | trades list, payments create, trades get | `TradeSummary` |
 
 The tenant's client identity (`src/tenant/model.rs`, a `client_identity` JSON column on `tenants`; none set is the default):
@@ -99,7 +99,7 @@ A line with a SKU takes the product's name as its description when none is given
 
 ```rust
 /// What a trade tool answers, with its stage, reference and lines.
-pub struct TradeSummary { number, draft_number, stage, status, reference, date, due_date, total, balance_due, lines: Vec<TradeLineSummary> }
+pub struct TradeSummary { number, draft_number, stage, status, sent_by: Option<Side>, reference, date, due_date, total, balance_due, lines: Vec<TradeLineSummary> }
 pub struct TradeLineSummary { position: i32, sku: Option<String>, description: String, quantity: String, unit_price: Option<String>, total: String }
 ```
 

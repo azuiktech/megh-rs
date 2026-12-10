@@ -16,7 +16,7 @@ use validator::Validate;
 use super::{ClientKey, is, listing, micros, money, one, request, the_client};
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key};
 use crate::billing::ids::Formats;
-use crate::billing::trade::{self, Action, Trade, TradeStatus, Stage, Verb};
+use crate::billing::trade::{self, Action, Side, Trade, TradeStatus, Stage, Verb};
 use crate::billing::trade_line::{self, TradeLine};
 use crate::billing::value::{Currency, Quantity};
 use crate::booking::product::{self, Product};
@@ -30,6 +30,8 @@ pub struct TradeSummary {
     pub draft_number: Option<String>,
     pub stage: Stage,
     pub status: TradeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_by: Option<Side>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reference: String,
     pub date: chrono::NaiveDate,
@@ -219,6 +221,7 @@ pub(super) async fn trade_of(ctx: &AppContext, trade: Trade) -> ApiResult<TradeS
         draft_number: trade.draft_number.map(String::from),
         stage: trade.stage,
         status: trade.status,
+        sent_by: trade.sent_by,
         reference: trade.reference,
         date: trade.date,
         due_date: trade.due_date,

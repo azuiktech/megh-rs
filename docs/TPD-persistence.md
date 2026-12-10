@@ -57,7 +57,7 @@ tx.commit().await?;
 ### CRUD, filter, audit, soft delete
 
 - `crud` (`src/auth/crud.rs`) writes SQL text with placeholders; one statement per write with `RETURNING`; the key is `(tenant, id)` or the id alone; pagination forward by the last key (a uuid). Patch `null`: `DEFAULT` on PostgreSQL, `NULL` on SQLite, where `NOT NULL ON CONFLICT REPLACE` columns take their default.
-- `filter` (`src/auth/filter.rs`): AIP-160 to a `Where` with each driver's text; a number compares numerically on SQLite (`CAST(… AS NUMERIC)`); `field:value` on a `LISTS` column (array / `json_each`) or a JSON array under `attributes`.
+- `filter` (`src/auth/filter.rs`): AIP-160 to a `Where` with each driver's text; a number compares numerically on SQLite (`CAST(… AS NUMERIC)`); `field:value` on a `LISTS` column (array / `json_each`) or a JSON array under `attributes`. A string with `*` on a column, `=` or `!=`, is a pattern: `*` any run of characters, in any case (`ILIKE` on PostgreSQL, `LIKE` on SQLite); `%` and `_` stay plain.
 - `audit` (`src/auth/audit.rs`): one insert per change in the change's transaction.
 - `soft_delete` (`src/soft_delete.rs`): the `ON DELETE CASCADE` keys from PostgreSQL's catalogs or SQLite's `pragma_foreign_key_list`, children marked with the parent's `deleted_at`.
 
@@ -93,7 +93,7 @@ let found: MyUuid = sqlx::query_scalar("SELECT referrer FROM clients WHERE refer
 
 ### Tests
 
-Every test that touches a database runs on SQLite (a database file of its own) and on PostgreSQL: `dual!(name)` in `tests/common`. Five run on PostgreSQL only (`postgres!(name)`): they read PostgreSQL's catalogs or replay megh-go's data and older PostgreSQL schemas. `tests/client_crud_dual_db_test.rs` covers CRUD, patch, soft and hard delete, validation, composite keys, common types, a database enum, a custom type stored encrypted (`sqlx_type!`), lists (`Array`), AIP-160 filters and `:`, pagination, audit and a caller's transaction; `tests/column_test.rs` the metadata `#[entity]` generates; `tests/sqlx_type_test.rs` the macro.
+Every test that touches a database runs on SQLite (a database file of its own) and on PostgreSQL: `dual!(name)` in `tests/common`. Five run on PostgreSQL only (`postgres!(name)`): they read PostgreSQL's catalogs or replay megh-go's data and older PostgreSQL schemas. `tests/client_crud_dual_db_test.rs` covers CRUD, patch, soft and hard delete, validation, composite keys, common types, a database enum, a custom type stored encrypted (`sqlx_type!`), lists (`Array`), AIP-160 filters, `*` and `:`, pagination, audit and a caller's transaction; `tests/column_test.rs` the metadata `#[entity]` generates; `tests/sqlx_type_test.rs` the macro.
 
 ## Decided
 

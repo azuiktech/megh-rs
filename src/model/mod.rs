@@ -65,6 +65,12 @@ async fn clients(ctx: &AppContext, tenant_id: Uuid, key: &ClientKey) -> ApiResul
     Ok(client::list(State(ctx.clone()), Input(listing(tenant_id, &filter)?)).await?.items)
 }
 
+/// Each word of `text` somewhere in one of `fields`, in any case: `(name = "*oil*" OR sku = "*oil*") AND …`.
+pub(super) fn words(text: &Option<String>, fields: &[&str]) -> String {
+    let word = |word: &str| format!("({})", fields.iter().map(|field| is(field, format!("*{word}*"))).collect::<Vec<_>>().join(" OR "));
+    text.iter().flat_map(|text| text.split_whitespace()).map(word).collect::<Vec<_>>().join(" AND ")
+}
+
 /// The one client the key names.
 async fn the_client(ctx: &AppContext, tenant_id: Uuid, key: &ClientKey) -> ApiResult<Client> {
     one(clients(ctx, tenant_id, key).await?, "client", |client| format!("{} {}", client.first_name, client.last_name))

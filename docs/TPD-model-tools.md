@@ -67,9 +67,9 @@ fn one<T>(page: Page<T>) -> ApiResult<T>;          // none: 404; several: 409 li
 | `reschedule_appointment` | `client`, `starts_at`, `from`, `to` | clients list, appointments list, slots:search, appointments patch | `Booked` |
 | `update_appointment` | `client`, `starts_at`, `status`: confirmed, completed, cancelled | clients list, appointments list, `:confirm` / `:complete` / delete | `Booked` |
 | `search_appointments` | `client`, `from?`, `to?` | clients list, appointments list | `[Booked]` |
-| `find_client` | `client` | clients list | `[{first_name, last_name, email, phone, attributes}]` |
+| `find_client` | `text?`: each word found, in any case, in the first or last name, the email or a phone | clients list | `[{first_name, last_name, email, phone, attributes}]` |
 | `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone, attributes}` |
-| `search_catalog` | `kind?`: product, service; `sku?` (products only), `name?` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description, attributes}]`: products, then services; a service's duration is its steps together, such as `45m` |
+| `search_catalog` | `kind?`: product, service; `text?`: each word found, in any case, in the name, SKU (products) or description, as `(name = "*word*" OR …) AND …` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description, attributes}]`: products, then services; a service's duration is its steps together, such as `45m` |
 | `record_payment` | `trade` (its number or draft number), `amount`, `method` | trades list, payments create, trades get | `TradeSummary` |
 
 The tenant's client identity (`src/tenant/model.rs`, a `client_identity` JSON column on `tenants`; none set is the default):
@@ -93,7 +93,7 @@ Trade tools (issue #352). The other party is a client, named by its `ClientKey` 
 | `create_trade` | `stage`: rfq, quote, order, invoice; `buyer` or `seller`: `ClientKey`, the tenant the other side; `reference?`, `date`, `due_date`, `currency`; `lines`: `[{sku?, description?, quantity, unit_price?}]` | clients list, products list (each SKU), trades create, tradeLines create (each line, at positions 1, 2, …) | `TradeSummary` |
 | `change_trade_lines` | `trade` (its number or draft number); `set?`: `[{position, description?, quantity?, unit_price?}]`, `add?`: as `create_trade`'s lines, `remove?`: `[position]` | trades list, tradeLines list, tradeLines patch, create, delete | `TradeSummary` |
 | `update_trade` (was `update_invoice`) | `trade`, `action`: send, revise, accept, decline, void | trades list, the verb | `TradeSummary` |
-| `search_trades` (was `search_invoices`) | `status?`, `stage?`, `reference?` | trades list | `[TradeSummary]` |
+| `search_trades` (was `search_invoices`) | `status?`, `stage?`, `reference?`, `number?` (its number or draft number) | trades list | `[TradeSummary]` |
 
 A line with a SKU takes the product's name as its description when none is given; a line's price is only what is given (an RFQ has none). Amounts are decimal strings in the trade's currency (`"80.00"`). `record_payment` takes `trade` too and answers `TradeSummary`.
 

@@ -647,6 +647,23 @@ async fn list_has(db: &Db, [tenant, _]: [Uuid; 2]) {
 }
 dual!(list_has);
 
+async fn list_wildcard(db: &Db, [tenant, _]: [Uuid; 2]) {
+    seed(db, vec![
+        client(tenant, "Ada", json!({"role": "Mathematician"})),
+        client(tenant, "Adam", json!({"role": "admiral"})),
+        client(tenant, "Grace", json!({"role": "50%_off"})),
+    ])
+    .await;
+
+    assert_eq!(names(db, tenant, r#"first_name = "Ada*""#).await, ["Ada", "Adam"], "a prefix");
+    assert_eq!(names(db, tenant, r#"role = "*MATH*""#).await, ["Ada"], "anywhere, in any case");
+    assert_eq!(names(db, tenant, r#"first_name = "ada""#).await, Vec::<String>::new(), "no star, an exact match");
+    assert_eq!(names(db, tenant, r#"first_name != "Ada*""#).await, ["Grace"]);
+    assert_eq!(names(db, tenant, r#"role = "50%*""#).await, ["Grace"], "% and _ are plain characters");
+    assert_eq!(names(db, tenant, r#"role = "5_%*""#).await, Vec::<String>::new());
+}
+dual!(list_wildcard);
+
 async fn filter_keys_are_not_sql(db: &Db, [tenant, _]: [Uuid; 2]) {
     seed(db, vec![client(tenant, "Ada", json!({})), client(tenant, "Grace", json!({}))]).await;
     if let Ok(filter) = parse_filter("a'b = 1") {

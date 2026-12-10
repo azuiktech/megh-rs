@@ -136,6 +136,8 @@ pub struct SearchTrades {
     pub status: Option<TradeStatus>,
     pub stage: Option<Stage>,
     pub reference: Option<String>,
+    /// Its number or its draft number, such as `INV-2026-0001` or `D-2026-0001`.
+    pub number: Option<String>,
 }
 
 pub fn routes() -> OpenApiRouter<AppContext> {
@@ -202,7 +204,7 @@ async fn update_trade(State(ctx): State<AppContext>, Extension(formats): Extensi
 #[utoipa::path(post, path = "/tenants/{tenant_id}/tools/search_trades", tag = "trades", params(("tenant_id" = Uuid, Path)),
     request_body = SearchTrades, responses((status = 200, body = Vec<TradeSummary>)))]
 async fn search_trades(State(ctx): State<AppContext>, Input(search): Input<SearchTrades>) -> ApiResult<Json<Vec<TradeSummary>>> {
-    let filters = [search.status.map(|status| is("status", status)), search.stage.map(|stage| is("stage", stage)), search.reference.map(|reference| is("reference", reference))];
+    let filters = [search.status.map(|status| is("status", status)), search.stage.map(|stage| is("stage", stage)), search.reference.map(|reference| is("reference", reference)), search.number.as_deref().map(numbered)];
     let filter = filters.into_iter().flatten().collect::<Vec<_>>().join(" AND ");
     let mut found = trade::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
     found.sort_by_key(|trade| std::cmp::Reverse(trade.id));
@@ -211,9 +213,13 @@ async fn search_trades(State(ctx): State<AppContext>, Input(search): Input<Searc
 
 /// The tenant's trade whose number or draft number is `number`.
 pub(super) async fn the_trade(ctx: &AppContext, tenant_id: Uuid, number: &str) -> ApiResult<Trade> {
-    let filter = format!("{} OR {}", is("number", number), is("draft_number", number));
-    let found = trade::list(State(ctx.clone()), Input(listing(tenant_id, &filter)?)).await?.items;
+    let found = trade::list(State(ctx.clone()), Input(listing(tenant_id, &numbered(number))?)).await?.items;
     one(found, "trade", |trade| trade.date.to_string())
+}
+
+/// The trade numbered `number` or with it as its draft number.
+fn numbered(number: &str) -> String {
+    format!("({} OR {})", is("number", number), is("draft_number", number))
 }
 
 /// The trade with its lines, as a model reads it.

@@ -1,6 +1,7 @@
 //! AIP-160 filter to a `Where`, on every driver.
 //!
 //! `capacity > 5`          → `capacity > ?`, the value bound as the field's own type
+//! `name = "*oil*"`        → `*` matches any run of characters, in any case (`ILIKE` on PostgreSQL, `LIKE` on SQLite)
 //! `sea_facing = true`     → the JSON value under `sea_facing` in `attributes` (no such column)
 //! `service_ids:<id>`      → the value is an element of a list column, or of a JSON array under `attributes`
 
@@ -29,6 +30,7 @@ fn restriction_of<T: Table>(restriction: &Restriction) -> ApiResult<Where> {
     match (comparator, value, T::COLUMNS.contains(&field.as_str())) {
         (Comparator::Has, _, true) => has::<T>(field, &json),
         (Comparator::Has, _, false) => Ok(has_attribute(field, &json)),
+        (Comparator::Equal | Comparator::NotEqual, Literal::String(text), true) if text.contains('*') => Ok(like(field, comparator, text)),
         (Comparator::Equal, Literal::Null, true) => Ok(Where::new(format!("\"{field}\" IS NULL"), vec![])),
         (Comparator::NotEqual, Literal::Null, true) => Ok(Where::new(format!("\"{field}\" IS NOT NULL"), vec![])),
         (_, Literal::Number(_), true) => {
@@ -38,6 +40,14 @@ fn restriction_of<T: Table>(restriction: &Restriction) -> ApiResult<Where> {
         (_, _, true) => Ok(Where::new(format!("\"{field}\" {} ?", operator(comparator, field)?), vec![column_value::<T>(field, &json)?])),
         (_, _, false) => compare_attribute(field, comparator, &json),
     }
+}
+
+/// `field = "…*…"` as a pattern; `%` and `_` stay plain characters.
+fn like(field: &str, comparator: &Comparator, text: &str) -> Where {
+    let pattern = text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_").replace('*', "%");
+    let not = matches!(comparator, Comparator::NotEqual).then_some("NOT ").unwrap_or_default();
+    Where::new(format!("CAST(\"{field}\" AS TEXT) {not}LIKE ? ESCAPE '\\'"), vec![Box::new(pattern)])
+        .postgres(format!("CAST(\"{field}\" AS TEXT) {not}ILIKE ? ESCAPE '\\'"))
 }
 
 /// `json` as the column takes it, through the field's own type.

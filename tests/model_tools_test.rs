@@ -255,16 +255,23 @@ async fn search_appointments_by_client_and_time(pool: Db) {
 
 // --- Clients ---
 
-dual!(find_client_answers_the_clients_named);
-async fn find_client_answers_the_clients_named(pool: Db) {
+dual!(find_client_matches_each_word_in_names_email_or_phone);
+async fn find_client_matches_each_word_in_names_email_or_phone(pool: Db) {
     let clinic = Clinic::new(pool).await;
-    clinic.post("clients", json!({"first_name": "Bo", "last_name": "Kim", "name": "Bo Kim"})).await;
+    clinic.post("clients", json!({"first_name": "Bo", "last_name": "Kim", "name": "Bo Kim", "work_phone": "+919800000077"})).await;
+    let ada = json!({"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+919800000001", "attributes": {}});
+    let names = |found: Value| found.as_array().unwrap().iter().map(|client| client["first_name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
 
-    let (status, found, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "ada@example.com"}})).await;
-    assert_eq!(status, StatusCode::OK, "{found}");
-    assert_eq!(found, json!([{"first_name": "Ada", "last_name": "Lovelace", "email": "ada@example.com", "phone": "+919800000001", "attributes": {}}]));
-    let (status, nobody, _) = clinic.tool("find_client", json!({"client": {"first_name": "Ada", "email": "nobody@example.com"}})).await;
-    assert_eq!((status, nobody), (StatusCode::OK, json!([])));
+    let (status, found, _) = clinic.tool("find_client", json!({"text": "ada LOVE"})).await;
+    assert_eq!((status, found), (StatusCode::OK, json!([ada])), "each word in a name, in any case");
+    let (_, found, _) = clinic.tool("find_client", json!({"text": "example.com"})).await;
+    assert_eq!(names(found), ["Ada"], "or in the email");
+    let (_, found, _) = clinic.tool("find_client", json!({"text": "0077"})).await;
+    assert_eq!(names(found), ["Bo"], "or in any phone");
+    let (_, found, _) = clinic.tool("find_client", json!({})).await;
+    assert_eq!(names(found), ["Ada", "Bo"], "no text, everyone");
+    let (status, nobody, _) = clinic.tool("find_client", json!({"text": "ada kim"})).await;
+    assert_eq!((status, nobody), (StatusCode::OK, json!([])), "every word must match");
 }
 
 dual!(save_client_changes_the_one_match_or_creates_one);
@@ -307,16 +314,29 @@ async fn search_catalog_finds_products_and_services(pool: Db) {
 
     let (status, all, _) = clinic.tool("search_catalog", json!({})).await;
     assert_eq!((status, all), (StatusCode::OK, json!([oil.clone(), float.clone()])), "products, then services");
-    let (_, by_sku, _) = clinic.tool("search_catalog", json!({"sku": "OIL-01"})).await;
-    assert_eq!(by_sku, json!([oil.clone()]), "a SKU names a product only");
-    let (_, by_name, _) = clinic.tool("search_catalog", json!({"name": "Float"})).await;
-    assert_eq!(by_name, json!([float.clone()]));
     let (_, services, _) = clinic.tool("search_catalog", json!({"kind": "service"})).await;
-    assert_eq!(services, json!([float]));
-    let (_, products, _) = clinic.tool("search_catalog", json!({"kind": "product", "name": "Lavender oil"})).await;
+    assert_eq!(services, json!([float.clone()]));
+    let (_, products, _) = clinic.tool("search_catalog", json!({"kind": "product", "text": "oil"})).await;
     assert_eq!(products, json!([oil]));
-    let (status, none, _) = clinic.tool("search_catalog", json!({"name": "None"})).await;
+    let (status, none, _) = clinic.tool("search_catalog", json!({"text": "None"})).await;
     assert_eq!((status, none), (StatusCode::OK, json!([])));
+}
+
+dual!(search_catalog_matches_each_word_anywhere_in_any_case);
+async fn search_catalog_matches_each_word_anywhere_in_any_case(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    clinic.post("products", json!({"sku": "LAV-50", "name": "Oil, 50ml", "description": "Lavender, cold pressed", "unit": "bottle", "price": 9000000, "currency": "USD"})).await;
+    clinic.post("services", json!({"name": "Floating massage", "steps": [{"duration": "PT30M"}], "price": 40000000, "currency": "USD"})).await;
+    let names = |found: Value| found.as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    let (_, found, _) = clinic.tool("search_catalog", json!({"text": "lavender OIL"})).await;
+    assert_eq!(names(found), ["Lavender oil", "Oil, 50ml"], "each word in the name or the description");
+    let (_, found, _) = clinic.tool("search_catalog", json!({"text": "lav-5"})).await;
+    assert_eq!(names(found), ["Oil, 50ml"], "or in the SKU");
+    let (_, found, _) = clinic.tool("search_catalog", json!({"text": "float"})).await;
+    assert_eq!(names(found), ["Float", "Floating massage"], "services too");
+    let (_, found, _) = clinic.tool("search_catalog", json!({"text": "float oil"})).await;
+    assert_eq!(names(found), Vec::<String>::new(), "every word must match");
 }
 
 dual!(a_draft_trade_has_a_draft_number);
@@ -375,6 +395,14 @@ async fn search_trades_by_status(pool: Db) {
     let line = json!({"position": 1, "description": "Cleaning", "quantity": "1.5", "unit_price": "80.00 USD", "total": "0.00 USD"});
     let expected = json!([{"draft_number": "D-2026-0002", "stage": "invoice", "status": "draft", "date": "2026-10-22", "due_date": "2026-11-21", "total": "0.00 USD", "balance_due": "0.00 USD", "lines": [line], "attributes": {}}]);
     assert_eq!(drafts, expected, "no number yet, left out");
+
+    let numbers = |found: Value| found.as_array().unwrap().iter().map(|trade| trade["draft_number"].clone()).collect::<Vec<_>>();
+    let (_, by_number, _) = clinic.tool("search_trades", json!({"number": "INV-2026-0001"})).await;
+    assert_eq!(numbers(by_number), [json!("D-2026-0001")], "by its number");
+    let (_, by_draft, _) = clinic.tool("search_trades", json!({"number": "D-2026-0002", "status": "draft"})).await;
+    assert_eq!(numbers(by_draft), [json!("D-2026-0002")], "or its draft number, with the other filters");
+    let (_, none, _) = clinic.tool("search_trades", json!({"number": "INV-2026"})).await;
+    assert_eq!(none, json!([]), "exactly");
 }
 
 // --- Trades ---
@@ -477,7 +505,7 @@ async fn every_answer_carries_the_attributes_stored(pool: Db) {
     let product = clinic.plain("GET", "products").await["items"][0]["id"].as_str().unwrap().to_string();
     tag(&clinic, format!("products/{product}")).await;
 
-    let (_, found, _) = clinic.tool("find_client", json!({"client": ada()})).await;
+    let (_, found, _) = clinic.tool("find_client", json!({"text": "Ada"})).await;
     assert_eq!(found[0]["attributes"], tagged, "{found}");
     let (_, catalog, _) = clinic.tool("search_catalog", json!({})).await;
     assert_eq!(catalog.as_array().unwrap().iter().map(|entry| entry["attributes"].clone()).collect::<Vec<_>>(), [tagged.clone(), json!({})], "the product tagged, the service not: {catalog}");

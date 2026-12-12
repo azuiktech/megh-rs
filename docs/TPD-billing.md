@@ -18,6 +18,7 @@
 | S5 | `parent_id` on `organizations`; a customer org must have the seller as its parent; creating a `Client` creates its org | `[ ]` | — |
 | S6 | Products sold with services (section 7): `Client.role` (#228); products, the price ledger and stock, invoice `kind`, party and PO fields, stock changes on payment, appointment products (#229) | `[~]` | #228, #229 / #227 |
 | S7 | Trades from RFQ to receipt (section 8): one `Trade` with a `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`), `buyer_*` and `seller_*` replacing `kind` and the party, `sent_by`, statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept as another name), `:revise`, `:accept`, `:decline`, `:void`; one number from the first send; unpriced lines on an RFQ; a paid invoice is a receipt; every state of a trade and its lines kept in read-only history tables (`billing_trade_history`, `billing_trade_line_history`) with `GET` list and get routes. A tenant party making its own moves is not done yet | `[~]` | — |
+| S8 | The prefix of a trade's number (section 9): the business, the counterparty or the app's own function; one number for the trade's life | `[x]` | #363 / #362 |
 
 ## 2. Money (`megh::money`)
 
@@ -213,7 +214,100 @@ pub struct TradeLineHistory { pub history_id: Uuid, #[serde(flatten)] pub line: 
 | `GET /tenants/{t}/tradeLineHistory?filter=trade_id = "<trade>"` | Every state of a trade's lines |
 | `GET /tenants/{t}/tradeLineHistory/{history_id}` | One line state |
 
-- **Not done:** the other tenant's view and moves (their grants are on their own tenant); expiry by `due_date`; a stage prefix on the number.
+- **Not done:** the other tenant's view and moves (their grants are on their own tenant); expiry by `due_date`.
+
+## 9. The prefix of a trade's number (S8, #362)
+
+One trade has one number through its life: it is made at the first send, as before, and no change of stage touches it. The app chooses its prefix in code; nothing is saved per tenant. Payment and draft numbers are unchanged.
+
+### How the caller reads
+
+```rust
+// The default: AC-2026-0001 for Acme Clinic, payments PAY-0001
+.layer(Extension(Formats::default()))
+
+// Another ready-made prefix
+let trades = TradeNumbering::new(Prefix::Counterparty(Short::Initials), "-", Middle::Year, 4)?;
+.layer(Extension(Formats::new(trades, Numbering::new("PAY", "-", Middle::None, 4)?)))
+
+// Loaded from a string, and written back to the same string
+let trades: TradeNumbering = "{business:letters}-{year}-{count:4}".parse()?;
+assert_eq!(trades.to_string(), "{business:letters}-{year}-{count:4}");
+
+// The app's own function: the whole number
+fn branch(trade: &Trade, parties: &Parties, count: i64) -> Name { .. }
+Formats::new(branch, payments)
+
+// One fixed prefix for every tenant, as today
+Formats::new(Numbering::new("INV", "-", Middle::Year, 4)?, payments)
+```
+
+A function has one endless count. An app that wants its count to start again (each year, say) implements `TradeIds`.
+
+### The string
+
+`prefix separator [date separator] count`, with the same separator in both places:
+
+| Part | Written |
+|---|---|
+| Prefix | `{business:initials}`, `{business:letters}`, `{counterparty:initials}`, `{counterparty:letters}` |
+| Date | none, `{year}`, `{yearmonth}`, `{date}` |
+| Count | `{count:4}`, the digits it is padded to |
+
+The default is `{business:initials}-{year}-{count:4}`. `new` and `parse` accept the same formats, so each one written loads back equal; a separator may not hold `{` or `}`. Any other string is a `NumberingError`. Read and written with `parse-display` (decided 2026-12-12).
+
+### Interfaces (`src/billing/ids.rs`)
+
+```rust
+/// A name as a prefix, in capitals, at most 4 characters.
+pub enum Short {
+    Initials,       // Acme Clinic: AC
+    FirstLetters,   // Acme Clinic: ACME
+}
+
+/// Whose name the prefix is made from.
+pub enum Prefix {
+    Business(Short),
+    Counterparty(Short),
+}
+
+/// The names of the two parties: the tenant that owns the trade, and the other one.
+pub struct Parties { pub business: String, pub counterparty: String }
+
+/// How a trade's number is made, at its first send.
+pub trait TradeIds {
+    fn scope(&self, on: NaiveDate) -> String;
+    fn id(&self, trade: &Trade, parties: &Parties, sequence: i64) -> Name;
+}
+
+/// Prefix, separator, optional date part, separator, sequence.
+pub struct TradeNumbering { /* private */ }
+impl TradeNumbering {
+    pub fn new(prefix: Prefix, separator: &str, middle: Middle, padding: usize) -> Result<Self, NumberingError>;
+}
+impl Default for TradeNumbering { /* Business(Initials), "-", Year, 4 */ }
+impl Display for TradeNumbering {}
+impl FromStr for TradeNumbering { type Err = NumberingError; }
+impl TradeIds for TradeNumbering {}
+impl<F: Fn(&Trade, &Parties, i64) -> Name> TradeIds for F {}
+impl TradeIds for Numbering {}               // a fixed prefix; the parties are not looked at
+
+impl Formats {
+    pub fn new(trade: impl TradeIds + Send + Sync + 'static, payment: impl Ids + Send + Sync + 'static) -> Self;
+}
+impl Default for Formats {}                  // TradeNumbering::default() and PAY-0001
+```
+
+`Short`, `Prefix` and `Middle` implement `Display` and `FromStr` too, as the parts of the string. `Ids` is unchanged, for payments and drafts. No column or migration is added.
+
+`src/billing/lifecycle.rs` reads the parties' names and makes the number in the transaction of the first send; `examples/booking.rs` uses `Formats::default()`. Tests: `tests/billing_trade_number_test.rs`, on PostgreSQL and SQLite.
+
+### Rules
+
+- **Shortening:** signs are left out and a word of signs only is skipped; the first letters are those of the first word, so Al Care is `AL`.
+- **Empty name:** a name with no letter or digit gives `INV`.
+- **Counterparty name:** a client's `name`, or the other tenant's `name`.
+- **Date part:** from the trade's date at the first send.
 
 ## Decided (from the clarifications)
 

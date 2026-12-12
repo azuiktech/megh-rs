@@ -9,13 +9,14 @@ use crate::{Array, Db, Tx};
 use uuid::Uuid;
 
 use super::history;
-use super::ids::{issue, Formats, Numbered};
+use super::ids::{self, Formats, Numbered, Parties};
 use super::trade::{Trade, TradeStatus, PartyKind, Side, Stage, Verb};
 use super::trade_line::{TradeLine};
 use super::tax::Tax;
 use super::totals::{self, Amounts, TotalsError};
 use super::value::{Micros, Percent};
 use crate::auth::rest::{ApiError, ApiResult, Key};
+use crate::booking::value::Name;
 use crate::Table;
 
 /// A draft with a line is sent by the side whose move it is: it takes its number on the first send, its totals are
@@ -32,13 +33,28 @@ pub async fn send(pool: &Db, formats: &Formats, key: &Key) -> ApiResult<Trade> {
     store_lines(&mut transaction, key.tenant_id, &lines, &amounts).await?;
     let number = match &trade.number {
         Some(number) => number.clone(),
-        None => issue(&mut transaction, key.tenant_id, Numbered::Trade, trade.date, formats.trade.as_ref()).await?,
+        None => first_number(&mut transaction, formats, &trade).await?,
     };
     let sent = store_sent(&mut transaction, key, side, number.as_ref(), totals::trade(&amounts).map_err(bad_total)?).await?;
     history::lines_of(&mut transaction, key.tenant_id, key.id, false).await?;
     history::trade(&mut transaction, key.tenant_id, key.id).await?;
     transaction.commit().await?;
     Ok(sent)
+}
+
+/// The trade's number, from the app's `TradeIds` and the names of the parties.
+async fn first_number(connection: &mut Tx, formats: &Formats, trade: &Trade) -> ApiResult<Name> {
+    let parties = parties(connection, trade).await?;
+    let sequence = ids::next(connection, trade.tenant_id, Numbered::Trade, formats.trade.scope(trade.date)).await?;
+    Ok(formats.trade.id(trade, &parties, sequence))
+}
+
+async fn parties(connection: &mut Tx, trade: &Trade) -> ApiResult<Parties> {
+    let (other_id, other_kind) = trade.party(trade.owner_side().other());
+    let query = "SELECT COALESCE((SELECT name FROM tenants WHERE id = $1), '') AS business, \
+                 COALESCE(CASE WHEN $3 = 'client' THEN (SELECT name FROM clients WHERE tenant_id = $1 AND id = $2) \
+                               ELSE (SELECT name FROM tenants WHERE id = $2) END, '') AS counterparty";
+    Ok(Db::query_as(query).bind(trade.tenant_id).bind(other_id).bind(other_kind).fetch_one(connection).await?)
 }
 
 /// The other side answers a sent trade: `:revise` gives it back to them as a draft, `:accept` moves it to its next

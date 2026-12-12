@@ -112,7 +112,7 @@ pub struct Trade {
     pub buyer_kind: PartyKind,
     pub seller_id: Uuid,
     pub seller_kind: PartyKind,
-    /// Made by the app's `Ids` on the first send, and kept from the RFQ to the receipt.
+    /// Made by the app's `TradeIds` on the first send, and kept from the RFQ to the receipt.
     #[schema(value_type = Option<String>)]
     pub number: Option<Name>,
     /// Given when the trade is created, from its own run (`D-2026-0001`), and kept.

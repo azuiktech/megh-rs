@@ -18,7 +18,7 @@
 | S5 | `parent_id` on `organizations`; a customer org must have the seller as its parent; creating a `Client` creates its org | `[ ]` | — |
 | S6 | Products sold with services (section 7): `Client.role` (#228); products, the price ledger and stock, invoice `kind`, party and PO fields, stock changes on payment, appointment products (#229) | `[~]` | #228, #229 / #227 |
 | S7 | Trades from RFQ to receipt (section 8): one `Trade` with a `stage` (`rfq`, `quote`, `order`, `invoice`, `receipt`), `buyer_*` and `seller_*` replacing `kind` and the party, `sent_by`, statuses `draft`, `sent`, `declined`, `expired`, `void`; verbs `:send` (`:open` kept as another name), `:revise`, `:accept`, `:decline`, `:void`; one number from the first send; unpriced lines on an RFQ; a paid invoice is a receipt; every state of a trade and its lines kept in read-only history tables (`billing_trade_history`, `billing_trade_line_history`) with `GET` list and get routes. A tenant party making its own moves is not done yet | `[~]` | — |
-| S8 | The prefix of a trade's number (section 9): the business, the counterparty or the app's own function; one number for the trade's life | `[x]` | — / #362 |
+| S8 | The prefix of a trade's number (section 9): the business, the counterparty or the app's own function; one number for the trade's life | `[x]` | #363 / #362 |
 
 ## 2. Money (`megh::money`)
 

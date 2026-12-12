@@ -10,7 +10,7 @@ Format:
 ```
 
 ## 2026-12-12
-- The prefix of a trade's number: the business's name shortened (`Formats::default()`, `AC-2026-0001`), the counterparty's, or the app's own function; `TradeNumbering` is written to a string and loaded from it (`{business:initials}-{year}-{count:4}`). Breaking: an app's own `Ids` for trades becomes `TradeIds`; `Numbering` still works for a fixed prefix (PR #NNN, issue #362)
+- The prefix of a trade's number: the business's name shortened (`Formats::default()`, `AC-2026-0001`), the counterparty's, or the app's own function; `TradeNumbering` is written to a string and loaded from it (`{business:initials}-{year}-{count:4}`). Breaking: an app's own `Ids` for trades becomes `TradeIds`; `Numbering` still works for a fixed prefix (PR #363, issue #362)
 
 ## 2026-12-10
 - List filters take `*` wildcards in string equality, in any case; model tools: `search_catalog` and `find_client` search by `text` (each word anywhere in the name, SKU, description, email or phone), `search_trades` by `number` (PR #361, issue #360)

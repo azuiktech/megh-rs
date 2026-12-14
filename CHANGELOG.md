@@ -10,6 +10,7 @@ Format:
 ```
 
 ## 2026-12-14
+- A request's tenant is only its path's: `Input` never reads a `tenant_id` from the body or the query, so a route mounted without a tenant, such as the model tools merged instead of nested, answers 400 instead of acting in the tenant the body names. Breaking: an app's own route that reads `tenant_id` through `Input` needs `{tenant_id}` in its path (PR #367, issue #366)
 - Model tools: the tenant is in the mount, not in the document, so a caller that makes tools of it asks the model for no `tenant_id`; `search_catalog` is paged, 20 entries in all on a page, read on with `page_token`. Breaking: a tool's path is `/tools/{name}` and the app nests `megh::model::router()` under `/tenants/{tenant_id}`; `search_catalog` answers `{items, next_page_token}` instead of an array (PR #365, issue #364)
 
 ## 2026-12-12

@@ -1,6 +1,6 @@
 //! Specification: docs/TPD-model-tools.md (issue #349). `megh::model::router()`: tools that project one request onto
 //! existing operations; no id in or out; a client named by the tenant's client identity; a trade by its number or
-//! draft number; each tool named as its function.
+//! draft number; each tool named as its function. The tenant is in the mount, never in the document (issue #364).
 
 #[macro_use]
 mod common;
@@ -44,7 +44,7 @@ fn app(pool: Db) -> Router {
     let (model, _) = megh::model::router().split_for_parts();
     Router::new()
         .nest("/api/v1", plain.layer(from_fn(authorizer)))
-        .nest("/api/v1/model", model.layer(from_fn(authorizer)))
+        .nest("/api/v1/tenants/{tenant_id}", model.layer(from_fn(authorizer)))
         .layer(Extension(vec![Grant::new("*")]))
         .layer(Extension(Formats::new(Numbering::new("INV", "-", Middle::Year, 4).unwrap(), Numbering::new("PAY", "-", Middle::None, 4).unwrap())))
         .with_state(AppContext { pool })
@@ -111,7 +111,7 @@ impl Clinic {
 
     /// Calls a tool; no answer carries an id.
     async fn tool(&self, name: &str, body: Value) -> (StatusCode, Value, String) {
-        let (status, got, text) = call(&self.app, "POST", &format!("/api/v1/model/tenants/{}/tools/{name}", self.tenant), body).await;
+        let (status, got, text) = call(&self.app, "POST", &format!("/api/v1/tenants/{}/tools/{name}", self.tenant), body).await;
         assert_eq!(ids(&text), Vec::<String>::new(), "{name} answers no id: {text}");
         (status, got, text)
     }
@@ -313,13 +313,13 @@ async fn search_catalog_finds_products_and_services(pool: Db) {
     let float = json!({"kind": "service", "name": "Float", "price": "50.00 USD", "duration": "60m", "description": "", "attributes": {}});
 
     let (status, all, _) = clinic.tool("search_catalog", json!({})).await;
-    assert_eq!((status, all), (StatusCode::OK, json!([oil.clone(), float.clone()])), "products, then services");
+    assert_eq!((status, all), (StatusCode::OK, json!({"items": [oil.clone(), float.clone()], "next_page_token": null})), "products, then services, on one page");
     let (_, services, _) = clinic.tool("search_catalog", json!({"kind": "service"})).await;
-    assert_eq!(services, json!([float.clone()]));
+    assert_eq!(services["items"], json!([float.clone()]));
     let (_, products, _) = clinic.tool("search_catalog", json!({"kind": "product", "text": "oil"})).await;
-    assert_eq!(products, json!([oil]));
+    assert_eq!(products["items"], json!([oil]));
     let (status, none, _) = clinic.tool("search_catalog", json!({"text": "None"})).await;
-    assert_eq!((status, none), (StatusCode::OK, json!([])));
+    assert_eq!((status, none), (StatusCode::OK, json!({"items": [], "next_page_token": null})));
 }
 
 dual!(search_catalog_matches_each_word_anywhere_in_any_case);
@@ -327,7 +327,7 @@ async fn search_catalog_matches_each_word_anywhere_in_any_case(pool: Db) {
     let clinic = Clinic::new(pool).await;
     clinic.post("products", json!({"sku": "LAV-50", "name": "Oil, 50ml", "description": "Lavender, cold pressed", "unit": "bottle", "price": 9000000, "currency": "USD"})).await;
     clinic.post("services", json!({"name": "Floating massage", "steps": [{"duration": "PT30M"}], "price": 40000000, "currency": "USD"})).await;
-    let names = |found: Value| found.as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let names = |found: Value| names_of(&found);
 
     let (_, found, _) = clinic.tool("search_catalog", json!({"text": "lavender OIL"})).await;
     assert_eq!(names(found), ["Lavender oil", "Oil, 50ml"], "each word in the name or the description");
@@ -337,6 +337,70 @@ async fn search_catalog_matches_each_word_anywhere_in_any_case(pool: Db) {
     assert_eq!(names(found), ["Float", "Floating massage"], "services too");
     let (_, found, _) = clinic.tool("search_catalog", json!({"text": "float oil"})).await;
     assert_eq!(names(found), Vec::<String>::new(), "every word must match");
+}
+
+/// The names of a page's entries.
+fn names_of(page: &Value) -> Vec<String> {
+    page["items"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Every page of `search`, read on by its token.
+async fn pages(clinic: &Clinic, search: Value) -> Vec<Vec<String>> {
+    let (mut pages, mut token) = (vec![], Value::Null);
+    loop {
+        let mut asked = search.clone();
+        asked["page_token"] = token;
+        let (status, page, _) = clinic.tool("search_catalog", asked).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        pages.push(names_of(&page));
+        token = page["next_page_token"].clone();
+        if token.is_null() {
+            return pages;
+        }
+        assert!(pages.len() < 10, "the pages end: {pages:?}");
+    }
+}
+
+/// Adds products `Soap 01`, `Soap 02`, … and services `Wash 01`, … to the clinic, and answers their names.
+async fn stocked(clinic: &Clinic, products: usize, services: usize) -> (Vec<String>, Vec<String>) {
+    let named = |name: &str, count: usize| (1..=count).map(|n| format!("{name} {n:02}")).collect::<Vec<_>>();
+    let (soaps, washes) = (named("Soap", products), named("Wash", services));
+    for name in &soaps {
+        clinic.post("products", json!({"sku": name, "name": name, "description": "clean", "unit": "bar", "price": 1000000, "currency": "USD"})).await;
+    }
+    for name in &washes {
+        clinic.post("services", json!({"name": name, "description": "clean", "steps": [{"duration": "PT30M"}], "price": 1000000, "currency": "USD"})).await;
+    }
+    (soaps, washes)
+}
+
+dual!(search_catalog_is_read_page_after_page);
+async fn search_catalog_is_read_page_after_page(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let (soaps, washes) = stocked(&clinic, 25, 22).await;
+
+    let all = pages(&clinic, json!({"text": "clean"})).await;
+    assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [20, 20, 7], "20 entries in all on a page");
+    assert_eq!(all.concat(), [soaps.clone(), washes.clone()].concat(), "each once, products first, then services");
+
+    assert_eq!(pages(&clinic, json!({"text": "clean", "kind": "product"})).await.concat(), soaps);
+    assert_eq!(pages(&clinic, json!({"text": "clean", "kind": "service"})).await.concat(), washes);
+}
+
+dual!(search_catalog_turns_to_services_after_a_full_page_of_products);
+async fn search_catalog_turns_to_services_after_a_full_page_of_products(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let (soaps, washes) = stocked(&clinic, 20, 1).await;
+
+    assert_eq!(pages(&clinic, json!({"text": "clean"})).await, [soaps.clone(), washes]);
+    assert_eq!(pages(&clinic, json!({"text": "clean", "kind": "product"})).await, [soaps], "a full last page has no token");
+}
+
+dual!(search_catalog_refuses_a_token_it_did_not_give);
+async fn search_catalog_refuses_a_token_it_did_not_give(pool: Db) {
+    let clinic = Clinic::new(pool).await;
+    let (status, _, text) = clinic.tool("search_catalog", json!({"page_token": "nonsense"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
 }
 
 dual!(a_draft_trade_has_a_draft_number);
@@ -508,7 +572,7 @@ async fn every_answer_carries_the_attributes_stored(pool: Db) {
     let (_, found, _) = clinic.tool("find_client", json!({"text": "Ada"})).await;
     assert_eq!(found[0]["attributes"], tagged, "{found}");
     let (_, catalog, _) = clinic.tool("search_catalog", json!({})).await;
-    assert_eq!(catalog.as_array().unwrap().iter().map(|entry| entry["attributes"].clone()).collect::<Vec<_>>(), [tagged.clone(), json!({})], "the product tagged, the service not: {catalog}");
+    assert_eq!(catalog["items"].as_array().unwrap().iter().map(|entry| entry["attributes"].clone()).collect::<Vec<_>>(), [tagged.clone(), json!({})], "the product tagged, the service not: {catalog}");
 
     let (_, booked, _) = clinic.book(ada(), &at(monday(), "09:00"), &at(monday(), "12:00")).await;
     assert_eq!(booked["attributes"], json!({}), "always there: {booked}");
@@ -531,6 +595,30 @@ async fn tag(clinic: &Clinic, path: String) {
 // --- Binding and names ---
 
 #[test]
+fn the_document_names_no_tenant() {
+    let (_, spec) = megh::model::router().split_for_parts();
+    let spec = serde_json::to_string(&spec).unwrap();
+    assert!(!spec.contains("tenant_id"), "{spec}");
+}
+
+dual!(a_tool_acts_only_in_the_tenant_it_is_mounted_for);
+async fn a_tool_acts_only_in_the_tenant_it_is_mounted_for(pool: Db) {
+    let other = Clinic::new(pool.clone()).await;
+    let clinic = Clinic::new(pool).await;
+    stocked(&other, 1, 0).await;
+
+    let (status, found, _) = clinic.tool("search_catalog", json!({"tenant_id": other.tenant, "kind": "product"})).await;
+    assert_eq!((status, names_of(&found)), (StatusCode::OK, vec!["Lavender oil".to_string()]), "a tenant in the body is not read");
+
+    let member = megh::Member { id: Uuid::now_v7(), tenant_id: clinic.tenant, user_id: Uuid::now_v7(), role: None, grants: vec!["*".into()], joined_at: chrono::Utc::now(), invited_by: None };
+    let signed_in = clinic.app.clone().layer(Extension(member));
+    let search = |tenant: Uuid| format!("/api/v1/tenants/{tenant}/tools/search_catalog");
+    let (own, _, _) = call(&signed_in, "POST", &search(clinic.tenant), json!({})).await;
+    let (theirs, _, _) = call(&signed_in, "POST", &search(other.tenant), json!({})).await;
+    assert_eq!((own, theirs), (StatusCode::OK, StatusCode::FORBIDDEN));
+}
+
+#[test]
 fn each_tool_is_named_as_its_function() {
     let (_, spec) = megh::model::router().split_for_parts();
     let spec = serde_json::to_value(spec).unwrap();
@@ -540,7 +628,7 @@ fn each_tool_is_named_as_its_function() {
         "change_trade_lines",
     ];
     tools.iter().for_each(|name| {
-        let path = format!("/tenants/{{tenant_id}}/tools/{name}");
+        let path = format!("/tools/{name}");
         assert_eq!(spec["paths"][&path]["post"]["operationId"], json!(name), "{path}");
     });
     assert_eq!(spec["paths"].as_object().unwrap().len(), tools.len(), "only these tools: {}", spec["paths"]);

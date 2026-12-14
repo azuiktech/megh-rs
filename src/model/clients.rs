@@ -64,7 +64,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
 }
 
 /// Up to 20 clients with every word of the text.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/find_client", tag = "clients", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/find_client", tag = "clients",
     request_body = FindClient, responses((status = 200, body = Vec<ClientSummary>), (status = 400)))]
 async fn find_client(State(ctx): State<AppContext>, Input(find): Input<FindClient>) -> ApiResult<Json<Vec<ClientSummary>>> {
     let filter = words(&find.text, &["first_name", "last_name", "email", "mobile_phone", "work_phone", "home_phone"]);
@@ -73,7 +73,7 @@ async fn find_client(State(ctx): State<AppContext>, Input(find): Input<FindClien
 }
 
 /// Set the fields of the one client named, or add the client when none is; several named change nothing.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/save_client", tag = "clients", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/save_client", tag = "clients",
     request_body = SaveClient, responses((status = 200, body = ClientSummary), (status = 400), (status = 409)))]
 async fn save_client(State(ctx): State<AppContext>, Input(save): Input<SaveClient>) -> ApiResult<Json<ClientSummary>> {
     let found = clients(&ctx, save.tenant_id, &save.client).await?;

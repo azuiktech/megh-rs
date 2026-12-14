@@ -1,6 +1,6 @@
 # TPD — Model tools
 
-PRD feature 13. Issues #349, #352.
+PRD feature 13. Issues #349, #352, #364.
 
 ## Scope
 
@@ -31,13 +31,15 @@ Decided by the user (2026-12-09, 2026-12-10):
 ### How the caller reads
 
 ```rust
-let (model, spec) = megh::model::router().split_for_parts();            // opt-in
+let (tools, spec) = megh::model::router().split_for_parts();            // opt-in; spec names no tenant
 let app = Router::new()
-    .nest("/api/v1/model", model)
+    .nest("/api/v1/tenants/{tenant_id}", tools)
     .route("/api/v1/model/openapi.json", get(move || ready(Json(spec.clone()))));
 ```
 
-A tool is `POST /tenants/{tenant_id}/tools/{name}` with a JSON body, and reads as its chain of operations:
+A tool is `POST /tools/{name}` with a JSON body. The tenant is in the mount, whose value axum hands to the tools ([Captures from outer routes](https://docs.rs/axum/latest/axum/struct.Router.html#captures-from-outer-routes)): a caller that makes tools of the document asks the model for no tenant, and its base URL is one tenant's. The authorizer refuses a tenant that is not the caller's (403), and a `tenant_id` in the body is overwritten by the mount's.
+
+A tool reads as its chain of operations:
 
 ```rust
 /// reschedule_appointment → clients list → appointments list → slots:search → appointments patch
@@ -69,7 +71,7 @@ fn one<T>(page: Page<T>) -> ApiResult<T>;          // none: 404; several: 409 li
 | `search_appointments` | `client`, `from?`, `to?` | clients list, appointments list | `[Booked]` |
 | `find_client` | `text?`: each word found, in any case, in the first or last name, the email or a phone | clients list | `[{first_name, last_name, email, phone, attributes}]` |
 | `save_client` | `client`, `changes` | clients list, clients patch, or clients create when none | `{first_name, last_name, email, phone, attributes}` |
-| `search_catalog` | `kind?`: product, service; `text?`: each word found, in any case, in the name, SKU (products) or description, as `(name = "*word*" OR …) AND …` | products list, products `:stock`, services list | `[CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description, attributes}]`: products, then services; a service's duration is its steps together, such as `45m` |
+| `search_catalog` | `page_token?`; `kind?`: product, service; `text?`: each word found, in any case, in the name, SKU (products) or description, as `(name = "*word*" OR …) AND …` | products list, products `:stock`, services list | `{items, next_page_token}`, the items `CatalogEntry {kind, name, price, sku?, on_hand?, duration?, description, attributes}`: products, then services; a service's duration is its steps together, such as `45m` |
 | `record_payment` | `trade` (its number or draft number), `amount`, `method` | trades list, payments create, trades get | `TradeSummary` |
 
 The tenant's client identity (`src/tenant/model.rs`, a `client_identity` JSON column on `tenants`; none set is the default):
@@ -81,6 +83,13 @@ pub async fn set_client_identity(db: &Db, tenant_id: Uuid, identity: &ClientIden
 ```
 
 Draft numbers (`src/billing/ids.rs`, `src/billing/trade.rs`, a `draft_number` column on `billing_trades`): an invoice gets one when it is created, `D-{year}-{0001}` unless the app's `Formats::with_drafts` says otherwise, and keeps it. A tool's `invoice` is its number or its draft number.
+
+`search_catalog` is paged ([AIP-158](https://google.aip.dev/158)), so a whole catalogue can be read: 20 entries in all on a page, a size the caller does not choose, as each product takes a stock lookup. `next_page_token` is the kind and key of the page's last row, null on the last page, and is given back with the same `kind` and `text`; one megh did not give is a 400.
+
+```js
+search_catalog({ text: "oil" })                      // { items: [...], next_page_token: "..." }
+search_catalog({ text: "oil", page_token: "..." })   // { items: [...], next_page_token: null }
+```
 
 Times in the request's offset; money as `"120.00 USD"`; empty values left out.
 

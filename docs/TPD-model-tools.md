@@ -1,6 +1,6 @@
 # TPD — Model tools
 
-PRD feature 13. Issues #349, #352, #364.
+PRD feature 13. Issues #349, #352, #364, #366.
 
 ## Scope
 
@@ -37,7 +37,7 @@ let app = Router::new()
     .route("/api/v1/model/openapi.json", get(move || ready(Json(spec.clone()))));
 ```
 
-A tool is `POST /tools/{name}` with a JSON body. The tenant is in the mount, whose value axum hands to the tools ([Captures from outer routes](https://docs.rs/axum/latest/axum/struct.Router.html#captures-from-outer-routes)): a caller that makes tools of the document asks the model for no tenant, and its base URL is one tenant's. The authorizer refuses a tenant that is not the caller's (403), and a `tenant_id` in the body is overwritten by the mount's.
+A tool is `POST /tools/{name}` with a JSON body. The tenant is in the mount, whose value axum hands to the tools ([Captures from outer routes](https://docs.rs/axum/latest/axum/struct.Router.html#captures-from-outer-routes)): a caller that makes tools of the document asks the model for no tenant, and its base URL is one tenant's. The authorizer refuses a tenant that is not the caller's (403), and a `tenant_id` in the body or the query is never read (`Input`, `src/auth/rest.rs`): tools mounted without a tenant answer 400.
 
 A tool reads as its chain of operations:
 

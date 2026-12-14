@@ -44,7 +44,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Path, query and body as one `T`, checked by its `validate()`; path values overwrite the others.
+/// Path, query and body as one `T`, checked by its `validate()`; path values overwrite the others. A
+/// `tenant_id` is only the path's, which the authorizer checks.
 pub struct Input<T>(pub T);
 
 impl<T: DeserializeOwned + Validate, S: Send + Sync> FromRequest<S> for Input<T> {
@@ -57,6 +58,7 @@ impl<T: DeserializeOwned + Validate, S: Send + Sync> FromRequest<S> for Input<T>
         let Params(serde_json::Value::Object(mut fields), _) = Params::<serde_json::Value>::from_request(Request::from_parts(parts, body), state).await.map_err(|e| bad(&e))? else {
             return Err(ApiError::BadRequest("expected an object".into()));
         };
+        fields.remove("tenant_id");
         fields.extend(path.into_iter().map(|(name, value)| (name, serde_json::Value::String(value))));
         let value: T = serde_json::from_value(fields.into()).map_err(|e| bad(&e))?;
         value.validate().map_err(|e| ApiError::BadRequest(e.to_string()))?;

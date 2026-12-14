@@ -618,6 +618,18 @@ async fn a_tool_acts_only_in_the_tenant_it_is_mounted_for(pool: Db) {
     assert_eq!((own, theirs), (StatusCode::OK, StatusCode::FORBIDDEN));
 }
 
+dual!(a_tool_mounted_without_a_tenant_reads_none_from_the_request);
+async fn a_tool_mounted_without_a_tenant_reads_none_from_the_request(pool: Db) {
+    let clinic = Clinic::new(pool.clone()).await;
+    let (tools, _) = megh::model::router().split_for_parts();
+    let unmounted = tools.layer(from_fn(authorizer)).layer(Extension(vec![Grant::new("*")])).with_state(AppContext { pool });
+
+    let (in_body, _, text) = call(&unmounted, "POST", "/tools/search_catalog", json!({"tenant_id": clinic.tenant})).await;
+    assert_eq!(in_body, StatusCode::BAD_REQUEST, "{text}");
+    let (in_query, _, text) = call(&unmounted, "POST", &format!("/tools/search_catalog?tenant_id={}", clinic.tenant), json!({})).await;
+    assert_eq!(in_query, StatusCode::BAD_REQUEST, "{text}");
+}
+
 #[test]
 fn each_tool_is_named_as_its_function() {
     let (_, spec) = megh::model::router().split_for_parts();

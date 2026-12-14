@@ -109,7 +109,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
 }
 
 /// Up to 10 open times of the service between `from` and `to`.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/find_open_times", tag = "appointments", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/find_open_times", tag = "appointments",
     request_body = FindOpenTimes, responses((status = 200, body = Vec<OpenTime>), (status = 404)))]
 async fn find_open_times(State(ctx): State<AppContext>, Input(find): Input<FindOpenTimes>) -> ApiResult<Json<Vec<OpenTime>>> {
     let service = the_service(&ctx, find.tenant_id, &find.service).await?;
@@ -120,7 +120,7 @@ async fn find_open_times(State(ctx): State<AppContext>, Input(find): Input<FindO
 }
 
 /// Book the client at the service's first open time between `from` and `to`.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/book_appointment", tag = "appointments", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/book_appointment", tag = "appointments",
     request_body = BookAppointment, responses((status = 200, body = Booked), (status = 400), (status = 404), (status = 409)))]
 async fn book_appointment(State(ctx): State<AppContext>, Input(book): Input<BookAppointment>) -> ApiResult<Json<Booked>> {
     let client = the_client(&ctx, book.tenant_id, &book.client).await?;
@@ -140,7 +140,7 @@ async fn book_appointment(State(ctx): State<AppContext>, Input(book): Input<Book
 }
 
 /// Move the client's appointment that starts at `starts_at` to the first open time between `from` and `to`.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/reschedule_appointment", tag = "appointments", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/reschedule_appointment", tag = "appointments",
     request_body = RescheduleAppointment, responses((status = 200, body = Booked), (status = 400), (status = 404), (status = 409)))]
 async fn reschedule_appointment(State(ctx): State<AppContext>, Input(reschedule): Input<RescheduleAppointment>) -> ApiResult<Json<Booked>> {
     let current = the_appointment(&ctx, reschedule.tenant_id, &reschedule.client, reschedule.starts_at).await?;
@@ -150,7 +150,7 @@ async fn reschedule_appointment(State(ctx): State<AppContext>, Input(reschedule)
 }
 
 /// Confirm, complete or cancel the client's appointment that starts at `starts_at`.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/update_appointment", tag = "appointments", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/update_appointment", tag = "appointments",
     request_body = UpdateAppointment, responses((status = 200, body = Booked), (status = 400), (status = 404), (status = 409)))]
 async fn update_appointment(State(ctx): State<AppContext>, Input(update): Input<UpdateAppointment>) -> ApiResult<Json<Booked>> {
     let current = the_appointment(&ctx, update.tenant_id, &update.client, update.starts_at).await?;
@@ -165,7 +165,7 @@ async fn update_appointment(State(ctx): State<AppContext>, Input(update): Input<
 }
 
 /// The client's appointments, in time order; between `from` and `to` when given.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/search_appointments", tag = "appointments", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/search_appointments", tag = "appointments",
     request_body = SearchAppointments, responses((status = 200, body = Vec<Booked>), (status = 400), (status = 404), (status = 409)))]
 async fn search_appointments(State(ctx): State<AppContext>, Input(search): Input<SearchAppointments>) -> ApiResult<Json<Vec<Booked>>> {
     let client = the_client(&ctx, search.tenant_id, &search.client).await?;

@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-12-14
+- Model tools: the tenant is in the mount, not in the document, so a caller that makes tools of it asks the model for no `tenant_id`; `search_catalog` is paged, 20 entries in all on a page, read on with `page_token`. Breaking: a tool's path is `/tools/{name}` and the app nests `megh::model::router()` under `/tenants/{tenant_id}`; `search_catalog` answers `{items, next_page_token}` instead of an array (PR #PENDING, issue #364)
+
 ## 2026-12-12
 - The prefix of a trade's number: the business's name shortened (`Formats::default()`, `AC-2026-0001`), the counterparty's, or the app's own function; `TradeNumbering` is written to a string and loaded from it (`{business:initials}-{year}-{count:4}`). Breaking: an app's own `Ids` for trades becomes `TradeIds`; `Numbering` still works for a fixed prefix (PR #363, issue #362)
 

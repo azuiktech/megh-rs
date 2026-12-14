@@ -149,7 +149,7 @@ pub fn routes() -> OpenApiRouter<AppContext> {
 }
 
 /// Make an RFQ, quote, order or invoice with the client named as the buyer or the seller, and its lines.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/create_trade", tag = "trades", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/create_trade", tag = "trades",
     request_body = CreateTrade, responses((status = 200, body = TradeSummary), (status = 400), (status = 404), (status = 409)))]
 async fn create_trade(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(new): Input<CreateTrade>) -> ApiResult<Json<TradeSummary>> {
     let (other, client_side, tenant_side) = match (&new.buyer, &new.seller) {
@@ -168,7 +168,7 @@ async fn create_trade(State(ctx): State<AppContext>, Extension(formats): Extensi
 }
 
 /// Set, add or remove lines of a draft trade, each line named by its position.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/change_trade_lines", tag = "trades", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/change_trade_lines", tag = "trades",
     request_body = ChangeTradeLines, responses((status = 200, body = TradeSummary), (status = 400), (status = 404), (status = 409)))]
 async fn change_trade_lines(State(ctx): State<AppContext>, Input(change): Input<ChangeTradeLines>) -> ApiResult<Json<TradeSummary>> {
     let trade = the_trade(&ctx, change.tenant_id, &change.trade).await?;
@@ -184,7 +184,7 @@ async fn change_trade_lines(State(ctx): State<AppContext>, Input(change): Input<
 }
 
 /// Send, revise (a counter-offer), accept (on to its next stage), decline or void the trade named.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/update_trade", tag = "trades", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/update_trade", tag = "trades",
     request_body = UpdateTrade, responses((status = 200, body = TradeSummary), (status = 400), (status = 404), (status = 409)))]
 async fn update_trade(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(update): Input<UpdateTrade>) -> ApiResult<Json<TradeSummary>> {
     let trade = the_trade(&ctx, update.tenant_id, &update.trade).await?;
@@ -201,7 +201,7 @@ async fn update_trade(State(ctx): State<AppContext>, Extension(formats): Extensi
 }
 
 /// Up to 20 trades, newest first; with the status, stage and reference given.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/search_trades", tag = "trades", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/search_trades", tag = "trades",
     request_body = SearchTrades, responses((status = 200, body = Vec<TradeSummary>)))]
 async fn search_trades(State(ctx): State<AppContext>, Input(search): Input<SearchTrades>) -> ApiResult<Json<Vec<TradeSummary>>> {
     let filters = [search.status.map(|status| is("status", status)), search.stage.map(|stage| is("stage", stage)), search.reference.map(|reference| is("reference", reference)), search.number.as_deref().map(numbered)];

@@ -1,5 +1,5 @@
-//! megh's model tools (docs/TPD-model-tools.md): `POST /tenants/{tenant_id}/tools/{name}`, each one request projected
-//! onto existing operations and its answer projected from theirs. No tool takes or answers an id.
+//! megh's model tools (docs/TPD-model-tools.md): `POST /tools/{name}`, each one request projected onto existing
+//! operations and its answer projected from theirs. No tool takes or answers an id; the tenant is in the mount.
 
 mod billing;
 mod booking;
@@ -24,7 +24,7 @@ use crate::tenant::model::{ClientField, ClientIdentity, client_identity};
 /// The most rows a lookup or a search answers.
 const FOUND: u16 = 20;
 
-/// megh's model tools, each named as its function. Bound only by an app that merges them.
+/// megh's model tools, each named as its function. An app nests them under `/tenants/{tenant_id}`.
 pub fn router() -> OpenApiRouter<AppContext> {
     booking::routes().merge(clients::routes()).merge(billing::routes()).merge(trades::routes())
 }

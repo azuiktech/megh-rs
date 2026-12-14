@@ -2,6 +2,7 @@
 
 use axum::extract::State;
 use axum::{Extension, Json};
+use paginator_utils::{Cursor, CursorDirection, CursorValue};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,9 +13,9 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::trades::{TradeSummary, the_trade, trade_of};
-use super::{listing, micros, money, request, words};
+use super::{FOUND, micros, money, request, words};
 use crate::auth::entity::now;
-use crate::auth::rest::{ApiError, ApiResult, AppContext, Input, Key};
+use crate::auth::rest::{ApiError, ApiResult, AppContext, Input, Key, Page};
 use crate::billing::ids::Formats;
 use crate::billing::trade;
 use crate::billing::payment;
@@ -38,6 +39,8 @@ pub struct SearchCatalog {
     pub kind: Option<Kind>,
     /// Words each found, in any case, in the name, the SKU (products) or the description, such as `"lavender oil"`.
     pub text: Option<String>,
+    /// The last answer's `next_page_token`, to read on.
+    pub page_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -75,26 +78,69 @@ pub fn routes() -> OpenApiRouter<AppContext> {
         .routes(routes!(record_payment))
 }
 
-/// Up to 20 products and 20 services of the kind given, with every word of the text; a product with how many the tenant holds.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/search_catalog", tag = "products", params(("tenant_id" = Uuid, Path)),
-    request_body = SearchCatalog, responses((status = 200, body = Vec<CatalogEntry>)))]
-async fn search_catalog(State(ctx): State<AppContext>, Input(search): Input<SearchCatalog>) -> ApiResult<Json<Vec<CatalogEntry>>> {
-    let (products, services) = futures_util::try_join!(products_of(&ctx, &search), services_of(&ctx, &search))?;
-    Ok(Json(products.into_iter().chain(services).collect()))
+/// A row of the catalogue, before its stock is read.
+enum Found {
+    Product(Product),
+    Service(Service),
 }
 
-async fn products_of(ctx: &AppContext, search: &SearchCatalog) -> ApiResult<Vec<CatalogEntry>> {
-    let (Some(Kind::Product) | None) = search.kind else { return Ok(vec![]) };
+impl Found {
+    /// The token of the page after this row: its kind and its id.
+    fn token(&self) -> ApiResult<String> {
+        let (kind, id) = match self {
+            Found::Product(product) => (Kind::Product, product.id),
+            Found::Service(service) => (Kind::Service, service.id),
+        };
+        let field = json!(kind).as_str().unwrap_or_default().to_string();
+        Cursor::new(field, CursorValue::Uuid(id.to_string()), CursorDirection::After).encode().map_err(ApiError::BadRequest)
+    }
+
+    async fn entry(self, ctx: &AppContext) -> ApiResult<CatalogEntry> {
+        match self {
+            Found::Product(product) => product_entry(ctx, product).await,
+            Found::Service(service) => Ok(service_entry(service)),
+        }
+    }
+}
+
+/// Up to 20 products, then services, of the kind given, with every word of the text; a product with how many the tenant holds. `next_page_token` reads on.
+#[utoipa::path(post, path = "/tools/search_catalog", tag = "products",
+    request_body = SearchCatalog, responses((status = 200, body = inline(Page<CatalogEntry>)), (status = 400)))]
+async fn search_catalog(State(ctx): State<AppContext>, Input(search): Input<SearchCatalog>) -> ApiResult<Json<Page<CatalogEntry>>> {
+    let reached = search.page_token.as_deref().map(kind_of).transpose()?;
+    let (products, services) = futures_util::try_join!(products_of(&ctx, &search, reached), services_of(&ctx, &search, reached))?;
+    let has_more = products.next_page_token.is_some() || services.next_page_token.is_some() || products.items.len() + services.items.len() > usize::from(FOUND);
+    let found: Vec<Found> = products.items.into_iter().map(Found::Product).chain(services.items.into_iter().map(Found::Service)).take(FOUND.into()).collect();
+    let next_page_token = found.last().filter(|_| has_more).map(Found::token).transpose()?;
+    let items = futures_util::future::try_join_all(found.into_iter().map(|row| row.entry(&ctx))).await?;
+    Ok(Json(Page { items, next_page_token }))
+}
+
+/// The kind of the row a page token follows.
+fn kind_of(token: &str) -> ApiResult<Kind> {
+    let invalid = || ApiError::BadRequest("invalid page_token".into());
+    let cursor = Cursor::decode(token).map_err(|_| invalid())?;
+    serde_json::from_value(json!(cursor.field)).map_err(|_| invalid())
+}
+
+/// The products after the page token, none once the services are reached.
+async fn products_of(ctx: &AppContext, search: &SearchCatalog, reached: Option<Kind>) -> ApiResult<Page<Product>> {
+    let (Some(Kind::Product) | None, Some(Kind::Product) | None) = (search.kind, reached) else { return Ok(Page { items: vec![], next_page_token: None }) };
     let filter = words(&search.text, &["name", "sku", "description"]);
-    let found = product::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
-    futures_util::future::try_join_all(found.into_iter().map(|product| product_entry(ctx, product))).await
+    product::list(State(ctx.clone()), Input(request(page_after(search, &filter, &search.page_token))?)).await
 }
 
-async fn services_of(ctx: &AppContext, search: &SearchCatalog) -> ApiResult<Vec<CatalogEntry>> {
-    let (Some(Kind::Service) | None) = search.kind else { return Ok(vec![]) };
+/// The services after the page token, from the first while the products are read.
+async fn services_of(ctx: &AppContext, search: &SearchCatalog, reached: Option<Kind>) -> ApiResult<Page<Service>> {
+    let (Some(Kind::Service) | None) = search.kind else { return Ok(Page { items: vec![], next_page_token: None }) };
+    let token = search.page_token.clone().filter(|_| reached == Some(Kind::Service));
     let filter = words(&search.text, &["name", "description"]);
-    let found = service::list(State(ctx.clone()), Input(listing(search.tenant_id, &filter)?)).await?.items;
-    Ok(found.into_iter().map(service_entry).collect())
+    service::list(State(ctx.clone()), Input(request(page_after(search, &filter, &token))?)).await
+}
+
+/// A list call of one page, after `token`.
+fn page_after(search: &SearchCatalog, filter: &str, token: &Option<String>) -> serde_json::Value {
+    json!({"tenant_id": search.tenant_id, "filter": filter, "page_size": FOUND, "page_token": token})
 }
 
 fn service_entry(service: Service) -> CatalogEntry {
@@ -112,7 +158,7 @@ fn service_entry(service: Service) -> CatalogEntry {
 }
 
 /// Record a payment today on the trade named; answers the trade with what is still due.
-#[utoipa::path(post, path = "/tenants/{tenant_id}/tools/record_payment", tag = "trades", params(("tenant_id" = Uuid, Path)),
+#[utoipa::path(post, path = "/tools/record_payment", tag = "trades",
     request_body = RecordPayment, responses((status = 200, body = TradeSummary), (status = 400), (status = 404), (status = 409)))]
 async fn record_payment(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(pay): Input<RecordPayment>) -> ApiResult<Json<TradeSummary>> {
     let trade = the_trade(&ctx, pay.tenant_id, &pay.trade).await?;

@@ -13,6 +13,7 @@ use super::value::{Address, Attributes, Contact, Gender, Name};
 use crate::auth::rest::{ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 use crate::auth::crud;
 
+/// Who books an appointment, a person or a pet.
 #[crate::entity(table = "clients", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, ToSchema)]
 #[schema(example = json!({"first_name": "Ada", "last_name": "Lovelace", "name": "Ada", "gender": "female", "birth_date": "1990-12-10", "email": "ada@example.com"}))]

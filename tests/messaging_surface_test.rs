@@ -560,3 +560,144 @@ fn a_delete_is_sent_as_it_is() {
     let delete = vec![json!({"version": "1.0", "deleteSurface": {"surfaceId": "order"}})];
     assert_eq!(Surface::a2ui(delete.clone()).messages("ignored"), delete);
 }
+
+fn properties(schema: Schema) -> Vec<String> {
+    Value::from(schema)["properties"].as_object().unwrap().keys().cloned().collect()
+}
+
+#[test]
+fn a_component_is_the_entity_schema_without_tenant_id_id_and_deleted_at_in_its_order() {
+    use megh::booking::client::Client;
+    let all = properties(Schema::of::<Client>());
+    let kept = all.iter().filter(|name| !["tenant_id", "id", "deleted_at"].contains(&name.as_str())).cloned().collect::<Vec<_>>();
+    assert!(all.contains(&"deleted_at".to_string()) && all.contains(&"tenant_id".to_string()));
+    assert_eq!(properties(Schema::component::<Client>()), [kept, vec!["weight".to_string()]].concat());
+}
+
+#[test]
+fn a_component_keeps_read_only_fields_and_attributes() {
+    let kept = properties(Schema::component::<megh::booking::client::Client>());
+    ["created_at", "updated_at", "attributes", "first_name", "email"].iter().for_each(|name| assert!(kept.contains(&name.to_string()), "{name} missing: {kept:?}"));
+}
+
+#[test]
+fn a_component_narrows_with_without_and_only() {
+    use megh::booking::client::Client;
+    let without = properties(Schema::component::<Client>().without(&["birth_date", "attributes"]));
+    assert!(!without.contains(&"birth_date".to_string()) && !without.contains(&"attributes".to_string()) && without.contains(&"email".to_string()));
+    assert_eq!(properties(Schema::component::<Client>().only(&["first_name", "email"])), ["email", "first_name"]);
+}
+
+#[test]
+fn a_default_dropped_field_is_kept_by_starting_from_the_whole_schema() {
+    let kept = properties(Schema::of::<megh::booking::client::Client>().without(&["tenant_id", "deleted_at"]));
+    assert!(kept.contains(&"id".to_string()) && !kept.contains(&"tenant_id".to_string()));
+}
+
+#[test]
+fn a_component_value_is_an_object_schema_with_its_field_descriptions() {
+    let schema = Value::from(Schema::component::<megh::booking::client::Client>());
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["properties"]["role"]["description"], "What it is, such as patient or supplier.");
+}
+
+fn described(schema: Schema) -> Value {
+    let schema = Value::from(schema);
+    assert_eq!(schema["type"], "object");
+    let undescribed = schema["properties"].as_object().unwrap().iter().filter(|(_, p)| p["description"].as_str().is_none_or(str::is_empty)).map(|(name, _)| name.clone()).collect::<Vec<_>>();
+    assert!(undescribed.is_empty(), "no description: {undescribed:?}");
+    schema
+}
+
+#[test]
+fn a_subscription_is_a_described_component_whose_status_is_an_enum() {
+    let schema = described(Schema::component::<megh::billing::Subscription>());
+    assert_eq!(constraint(&schema["properties"]["status"])["enum"], json!(["trialing", "active", "past_due", "canceled", "expired"]));
+    assert!(schema["properties"]["tenant_id"].is_null() && schema["properties"]["id"].is_null() && !schema["properties"]["plan_id"].is_null());
+}
+
+#[test]
+fn a_plan_price_is_a_described_component_whose_interval_is_an_enum() {
+    let schema = described(Schema::component::<megh::billing::PlanPrice>());
+    assert_eq!(constraint(&schema["properties"]["interval"])["enum"], json!(["monthly", "yearly"]));
+}
+
+#[test]
+fn an_add_on_is_a_described_component_whose_type_is_an_enum() {
+    let schema = described(Schema::component::<megh::billing::AddOn>());
+    assert_eq!(constraint(&schema["properties"]["type"])["enum"], json!(["recurring", "one_time"]));
+    assert_eq!(constraint(&schema["properties"]["interval"])["enum"], json!(["monthly", "yearly"]));
+}
+
+#[test]
+fn plans_and_subscription_items_are_described_components() {
+    described(Schema::component::<megh::billing::Plan>());
+    described(Schema::component::<megh::billing::SubscriptionItem>());
+}
+
+#[test]
+fn a_field_left_out_is_no_longer_required() {
+    let schema = Value::from(Schema::component::<megh::booking::client::Client>().without(&["last_name"]));
+    let required = schema["required"].as_array().unwrap();
+    assert!(!required.contains(&json!("tenant_id")) && !required.contains(&json!("last_name")) && required.contains(&json!("first_name")), "{required:?}");
+    let only = Value::from(Schema::component::<megh::booking::client::Client>().only(&["email"]));
+    assert!(only["required"].as_array().unwrap().is_empty());
+}
+
+/// What an a2ui property constrains its literal to: `DynamicString`'s union, its string branch constrained.
+fn constraint(property: &Value) -> Value {
+    assert_eq!(property["oneOf"][1]["$ref"], "common_types.json#/$defs/DataBinding");
+    assert_eq!(property["oneOf"][2]["$ref"], "common_types.json#/$defs/FunctionCall");
+    let mut literal = property["oneOf"][0].clone();
+    assert_eq!(literal.as_object_mut().unwrap().remove("type"), Some(json!("string")));
+    literal
+}
+
+fn reference(property: &Value) -> &str {
+    property["$ref"].as_str().unwrap()
+}
+
+#[test]
+fn a_component_property_is_the_a2ui_dynamic_type_of_its_value() {
+    let plan = Value::from(Schema::component::<megh::billing::Plan>());
+    let price = Value::from(Schema::component::<megh::billing::PlanPrice>());
+    assert_eq!(reference(&plan["properties"]["name"]), "common_types.json#/$defs/DynamicString");
+    assert_eq!(reference(&price["properties"]["base_price"]), "common_types.json#/$defs/DynamicNumber");
+    assert_eq!(reference(&plan["properties"]["active"]), "common_types.json#/$defs/DynamicBoolean");
+    assert_eq!(reference(&plan["properties"]["features"]), "common_types.json#/$defs/DynamicStringList");
+    assert_eq!(reference(&plan["properties"]["metadata"]), "common_types.json#/$defs/DynamicValue");
+    assert_eq!(plan["properties"]["name"]["description"], "The plan's name, as a customer sees it.");
+}
+
+#[test]
+fn a_component_string_keeps_its_format_as_a_constraint_on_a_literal() {
+    let schema = Value::from(Schema::component::<megh::booking::client::Client>());
+    assert_eq!(constraint(&schema["properties"]["birth_date"]), json!({"format": "date"}));
+    assert_eq!(constraint(&schema["properties"]["gender"])["enum"], json!(["male", "female", "other", "unknown"]));
+}
+
+#[test]
+fn a_component_has_a_weight_in_a_row_or_column() {
+    let schema = Value::from(Schema::component::<megh::booking::client::Client>());
+    assert_eq!(schema["properties"]["weight"]["type"], "number");
+    assert!(schema["properties"]["weight"]["description"].as_str().unwrap().contains("Row or Column"));
+}
+
+#[test]
+fn a_component_is_described_as_its_entity_not_as_a_flattened_part() {
+    let schema = Value::from(Schema::component::<megh::booking::client::Client>());
+    assert_eq!(schema["description"], "Who books an appointment, a person or a pet.");
+}
+
+#[test]
+fn each_billing_component_is_described() {
+    [
+        Value::from(Schema::component::<megh::billing::Plan>()),
+        Value::from(Schema::component::<megh::billing::PlanPrice>()),
+        Value::from(Schema::component::<megh::billing::AddOn>()),
+        Value::from(Schema::component::<megh::billing::Subscription>()),
+        Value::from(Schema::component::<megh::billing::SubscriptionItem>()),
+    ]
+    .iter()
+    .for_each(|schema| assert!(schema["description"].as_str().is_some_and(|text| !text.is_empty()), "{schema}"));
+}

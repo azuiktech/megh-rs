@@ -47,18 +47,38 @@ impl Schema {
         Self(resolved(&json!(T::schema()), &refs))
     }
 
+    /// The schema of an entity as an a2ui component: `Schema::of::<T>()` without `tenant_id`, `id` and `deleted_at`,
+    /// each property the a2ui dynamic type of its value, and a `weight` in a Row or Column, as the basic catalog's are.
+    pub fn component<T: utoipa::ToSchema>() -> Self {
+        let schema = Self::of::<T>().without(&["tenant_id", "id", "deleted_at"]).0;
+        let properties = schema["properties"].as_object().into_iter().flatten().map(|(name, property)| (name.clone(), dynamic(property)));
+        let weight = json!({"type": "number", "description": "The relative weight of this component within a Row or Column. This is similar to the CSS 'flex-grow' property. Note: this may ONLY be set when the component is a direct descendant of a Row or Column."});
+        let properties = properties.chain([("weight".to_string(), weight)]).collect::<Map<_, _>>();
+        Self(merged(schema, json!({"properties": properties})))
+    }
+
     /// The schema with only the named properties, in its own order.
     pub fn only(self, names: &[&str]) -> Self {
-        let mut schema = self.0;
-        schema.get_mut("properties").and_then(Value::as_object_mut).into_iter().for_each(|properties| properties.retain(|name, _| names.contains(&name.as_str())));
-        Self(schema)
+        self.kept(|name| names.contains(&name))
     }
 
     /// The schema without the named properties.
     pub fn without(self, names: &[&str]) -> Self {
+        self.kept(|name| !names.contains(&name))
+    }
+
+    /// The schema with the properties `keep` takes, each still required only if it was.
+    fn kept(self, keep: impl Fn(&str) -> bool) -> Self {
         let mut schema = self.0;
-        schema.get_mut("properties").and_then(Value::as_object_mut).into_iter().for_each(|properties| properties.retain(|name, _| !names.contains(&name.as_str())));
+        schema.get_mut("properties").and_then(Value::as_object_mut).into_iter().for_each(|properties| properties.retain(|name, _| keep(name)));
+        schema.get_mut("required").and_then(Value::as_array_mut).into_iter().for_each(|required| required.retain(|name| name.as_str().is_some_and(&keep)));
         Self(schema)
+    }
+}
+
+impl From<Schema> for Value {
+    fn from(schema: Schema) -> Self {
+        schema.0
     }
 }
 
@@ -71,12 +91,45 @@ impl From<Value> for Schema {
 /// The schema as one object: references followed, `allOf` merged, and a value that may be null taken as its type.
 fn resolved(schema: &Value, refs: &Map<String, Value>) -> Value {
     let named = schema["$ref"].as_str().and_then(|path| refs.get(path.rsplit('/').next()?));
-    let parts = ["allOf", "oneOf", "anyOf"].iter().find_map(|key| schema[key].as_array());
+    let parts = ["allOf", "oneOf", "anyOf"].iter().find_map(|key| schema[key].as_array().map(|parts| (*key, parts)));
     match (named, parts) {
-        (Some(target), _) => resolved(target, refs),
-        (None, Some(parts)) => parts.iter().map(|part| resolved(part, refs)).filter(|part| part["type"] != "null").fold(json!({}), joined),
+        (Some(target), _) => merged(resolved(target, refs), description(schema)),
+        (None, Some(("allOf", parts))) => merged(undescribed(parts.iter().map(|part| resolved(part, refs)).fold(json!({}), joined)), description(schema)),
+        (None, Some((_, parts))) => parts.iter().map(|part| resolved(part, refs)).filter(|part| part["type"] != "null").fold(json!({}), joined),
         (None, None) => plain(schema, refs),
     }
+}
+
+/// A merged schema without the descriptions of the parts it was merged from: it is described as itself.
+fn undescribed(mut schema: Value) -> Value {
+    schema.as_object_mut().into_iter().for_each(|schema| {
+        schema.remove("description");
+    });
+    schema
+}
+
+/// A property as a2ui's `common_types.json` type of its value, which a literal, a `@path` binding or a function call
+/// gives; a string's `enum` or `format` constrains the literal branch of `DynamicString`'s own union.
+fn dynamic(property: &Value) -> Value {
+    let kind = match (property["type"].as_str(), property["items"]["type"].as_str()) {
+        (Some("string"), _) => "DynamicString",
+        (Some("number" | "integer"), _) => "DynamicNumber",
+        (Some("boolean"), _) => "DynamicBoolean",
+        (Some("array"), Some("string")) => "DynamicStringList",
+        _ => "DynamicValue",
+    };
+    let reference = json!({"$ref": format!("common_types.json#/$defs/{kind}")});
+    let constraint = ["enum", "format"].iter().filter_map(|key| property.get(*key).map(|value| (key.to_string(), value.clone()))).collect::<Map<_, _>>();
+    let typed = match (kind, constraint.is_empty()) {
+        ("DynamicString", false) => json!({"oneOf": [merged(json!({"type": "string"}), Value::Object(constraint)), {"$ref": "common_types.json#/$defs/DataBinding"}, {"$ref": "common_types.json#/$defs/FunctionCall"}]}),
+        _ => reference,
+    };
+    merged(typed, description(property))
+}
+
+/// The description a reference gives beside its `$ref`, which wins over its target's.
+fn description(schema: &Value) -> Value {
+    schema.get("description").map(|text| json!({"description": text})).unwrap_or_default()
 }
 
 fn plain(schema: &Value, refs: &Map<String, Value>) -> Value {

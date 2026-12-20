@@ -41,6 +41,7 @@ Messaging is for support, appointment booking, product purchase and the like: a 
 | 11.11 | Web UI: an embeddable chat widget: thread, composer, indicators, surface renderer, a greeting for a visitor with no history; host apps style it. A visitor talks to one business, so there is no conversation list | ✅ |
 | 11.12 | Reactions: either side reacts to a message with an emoji; reactions are kept | ✅ |
 | 11.13 | Events: megh defines a few stock events (opened, typing, thinking, read, reaction, moved); every other event and its payload is the app's, in both directions | ✅ |
+| 11.14 | Entities as a2ui components: an entity can be given to an agent as a custom a2ui component, described by its own schema; fields an agent never shows are left out by default, and the caller may leave out more or keep them | ✅ |
 
 ## Future scope
 

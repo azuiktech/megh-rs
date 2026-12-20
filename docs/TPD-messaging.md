@@ -22,6 +22,7 @@ Decided by the user:
 - **Web chat (#337):** a visitor on a website chats in `<megh-chat>`, both sides drawn, each message a2ui 1.0. The visitor's typed text is a surface with a `Text` component; a press is a2ui's `action`. A member may also send a2ui it already has (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`).
 - **Guests cost nothing until they answer (#337):** a visit writes no client, no session and no message. The guest id is stable across reloads, so the same history is shown and the greeting is not repeated. The guest is written when it first answers; later it moves to a known client (`identify`).
 - **Events (#337):** megh defines a few stock signals (opened, typing, thinking, read, reaction, moved); every other event and its payload is the library user's (`Custom`), in both directions.
+- **Entities as a2ui components (11.14, #368):** an entity's schema, as its `ToSchema` gives it, describes it as a custom a2ui component for an agent to use. Sane defaults: `tenant_id`, `id` and `deleted_at` are left out; every other field stays, read-only ones too. The caller leaves out more (`without`, `only`) or keeps a default-dropped field (starting from `Schema::of`). Rendering is not part of it. megh does not depend on trika; the app hands the schema to its catalog.
 
 ## Built
 
@@ -325,6 +326,20 @@ const chat = new Chat({ base, events, tenant, client: guest.client_id, member, t
 - `ui/a2ui/src/chat.ts`: `<megh-chat>` keeps the answered token in `localStorage` under `megh-guest:{tenant}`, sends it to the guest route on the next visit, and gives it to `Chat`; `token` is readable for the attachment field. `ui/a2ui/src/index.ts`: `Place.token`; `upload` sends it as a bearer token, else cookies.
 - `examples/common/identity.rs`: the browser keeps the answered token and sends it.
 - Tests: `tests/messaging_identity_test.rs` (no cookie; a member's cookie left alone; a reload with the token; a token expired 364 days ago is the same guest and can say, 366 days or another secret a new guest); `ui/sdk/test/messaging.test.ts` (stream and sends with the token); `ui/a2ui/test/chat.test.ts` (the newest token is sent back; stream and sends with it); `ui/a2ui/test/attachment.test.ts` (upload with the token).
+
+### Entities as a2ui components (11.14, #368)
+
+```rust
+let catalog = Catalog::basic()                                          // trika
+    .with_component("Client", Schema::component::<Client>().into())
+    .with_component("Contact", Schema::component::<Client>().only(&["first_name", "last_name", "email", "mobile_phone"]).into())
+    .with_component("ClientRecord", Schema::of::<Client>().without(&["tenant_id", "deleted_at"]).into());   // keeps `id`
+```
+
+- `src/messaging/surface.rs`: `Schema::component::<T: ToSchema>()` is `Schema::of::<T>()` without `tenant_id`, `id` and `deleted_at`, shaped as the basic catalog's components are: each property is the `common_types.json` type of its value (`DynamicString`, `DynamicNumber`, `DynamicBoolean`, `DynamicStringList`, else `DynamicValue`), so it takes a literal, a `@path` binding or a function call; a string's `enum` or `format` constrains the literal branch of `DynamicString`'s own union (`oneOf` of the constrained string, `DataBinding`, `FunctionCall`), where the prompt finds its values; each keeps its description; `weight` is added as the basic catalog writes it. `required` is the type's. `From<Schema> for Value`. `only` and `without` also drop the names they leave out from `required`. A reference's own `description` (utoipa writes a field's doc comment beside its `$ref`) is kept over its target's, and a merged `allOf` (a flattened struct) is described as itself, not as its parts.
+- `src/billing/mod.rs`: `ToSchema` on `Subscription`, `SubscriptionItem`, `Plan`, `PlanPrice`, `AddOn`, `SubscriptionStatus`, `BillingInterval`, `AddOnType`, a doc comment on each entity and each field; `JsonText` fields are described as the JSON they hold (`Vec<String>`, a map, an object). `src/booking/client.rs`: `Client`'s doc comment.
+- Tests: `tests/messaging_surface_test.rs` (15): the default fields left out and the rest kept in order, then `weight`; read-only fields and `attributes` kept; `without` and `only`; keeping a default-dropped field from `Schema::of`; a field left out is no longer required; each property's dynamic type; a format and an enum on the literal branch; `weight`; the component described as its entity; each billing entity and every property described, its enums as enums.
+- Checked against trika (local `f79833a`, `a2ui-express` 0.4.3): a catalog of the basic one plus `Client`, `Subscription`, `SubscriptionItem`, `Plan`, `PlanPrice` and `AddOn` loads in the crate; the prompt lists each component with its description, every data property bindable (only `weight` static, as in the basic catalog), its enums and descriptions; a surface with literal and `@path` properties passes `catalog.check`. A live agent (`Format::a2ui`, `catalog.guard()`, compact prompt) drew a `Column` of `Client` and `Subscription`, every property bound to its data model, in one call that compiled.
 
 ## Decided, not built
 

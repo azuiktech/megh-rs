@@ -9,6 +9,9 @@ Format:
 - Description of what shipped (PR #NNN, issue #NNN)
 ```
 
+## 2026-12-20
+- An entity's schema as an a2ui custom component: `Schema::component::<T>()` leaves out `tenant_id`, `id` and `deleted_at` and makes each property bindable (a2ui's `Dynamic…` types), with its description, enum and format kept, plus `weight`; `Schema` converts to a JSON `Value` for trika's `Catalog::with_component`; `only` and `without` drop what they leave out from `required`; the billing types have schemas (PR #369, issue #368)
+
 ## 2026-12-14
 - A request's tenant is only its path's: `Input` never reads a `tenant_id` from the body or the query, so a route mounted without a tenant, such as the model tools merged instead of nested, answers 400 instead of acting in the tenant the body names. Breaking: an app's own route that reads `tenant_id` through `Input` needs `{tenant_id}` in its path (PR #367, issue #366)
 - Model tools: the tenant is in the mount, not in the document, so a caller that makes tools of it asks the model for no `tenant_id`; `search_catalog` is paged, 20 entries in all on a page, read on with `page_token`. Breaking: a tool's path is `/tools/{name}` and the app nests `megh::model::router()` under `/tenants/{tenant_id}`; `search_catalog` answers `{items, next_page_token}` instead of an array (PR #365, issue #364)

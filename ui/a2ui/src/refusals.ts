@@ -20,7 +20,7 @@ export class Refusals {
   /** Takes a message of the thread, with the errors of drawing it. */
   heard(body: unknown, errors: Errors): void {
     const said = Refusal.safeParse(body).data?.error.surfaceId;
-    if (said) this.#answered.add(said);
+    if (said !== undefined) this.#answered.add(said);
     errors.forEach(refusal => {
       const surfaceId = ('surfaceId' in refusal.error && refusal.error.surfaceId) || '';
       if (!this.#waiting.has(surfaceId)) this.#waiting.set(surfaceId, refusal);

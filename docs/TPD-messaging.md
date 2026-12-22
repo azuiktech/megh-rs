@@ -10,7 +10,7 @@ Decided by the user:
 - **Tenant:** a scope bound once, when messaging is constructed. One tenant's messages never reach another.
 - **API:** `send(card, from, to)`; `send_event(signal, from, to)` for what is not a message (typing now, more such as waiting later); the backend listens with `on` and `on_event` the same way the browser does. No ids, surface ids or broker calls in user code.
 - **a2ui:** minimal code, structs and serde, a2ui 1.0 (trika-rs is a reference, not a dependency). Plain text is an a2ui `Text`. A fluent builder with canned helpers; one button alone, rows, columns and several cards work.
-- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text (`variant: "avatar"`); a timestamp; a read mark that is an emoji character. All three are fields of the message, not parts of its surface (#385).
+- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text; a timestamp; a read mark that is an emoji character. All three are fields of the message, not parts of its surface (#385).
 - **Transport:** HTTP and SSE over the existing broker, very minimal glue, as kyrios-rs does it (store, then publish with the message id; a `HistoryProvider` reads the store). (a) a browser that is offline queues its sends; (b) the broker holds what is sent while the browser is away and delivers it on reconnect; (c) on reconnect the browser gets everything since the last it had, from the broker's queue or from the database. After a restart the browser fetches with `since`; the queue is not stored.
 - **Forms from a schema:** little helpers layered on the builder. A typed value is the body of a card, with an optional title and subtitle and a row of buttons (approve/reject, or send). A filled value is shown as fields; an empty or prefilled form is inputs from a JSON schema, an entity's own (`ToSchema`) or any schema. A receipt or a payment is a filled form; a client intake is a form from the client's schema. Raw a2ui is a schema with optional data filled.
 - **Labels:** a message may carry labels, plain strings shown with it.
@@ -26,7 +26,7 @@ Decided by the user:
 
 ## Built
 
-- `migrations/{postgres,sqlite}/0001_initial.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at, reactions jsonb, reply_to uuid)`.
+- `migrations/{postgres,sqlite}/0001_initial.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at, reactions jsonb, reply_to uuid, avatar jsonb, time text, mark text, mark_read text, metadata jsonb)`.
 - `src/messaging/surface.rs`:
   - `Surface` (`new`, `text`, `title`, `subtitle`, `image`, `field`, `fields`, `rows`, `button`, `row`, `column`, `card`, `carousel`, `input`, `number`, `text_area` (a multi-line `TextField`, variant `longText`), `choice`, `calendar`, `inputs`, `filled`, `labels`, `messages`), canned `approval`, `selection`, `login`, `logout`, `times`, `date`, `range`, `intake`, `feedback(Scale)` (a rating, a comment `text_area` and Send).
   - `title` is a bold `Text` (a2ui 1.0 `Text` has only `body` and `caption`), `subtitle` a caption. `image(url, text)` is an `Image` with `text` as its description. `fields(&value)`: one `field` per property of a serializable value, in its order; a property with no value is left out. `rows(&[T])`: a header row of the property names, then one row of values per item, every cell of equal weight so the columns line up.

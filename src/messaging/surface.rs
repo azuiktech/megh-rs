@@ -301,7 +301,8 @@ impl Surface {
         }
     }
 
-    /// The surface, sent as blocking: while it is open the typing box is off.
+    /// The surface, sent as blocking: while it is open the typing box is off. It applies to builder surfaces only; a
+    /// model's own [`Surface::a2ui`] messages write the extension themselves.
     pub fn blocking(self) -> Self {
         Self {
             blocking: true,

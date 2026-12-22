@@ -80,9 +80,9 @@ export const without = (entries: Entry[], surfaceId: string): Entry[] =>
     .map(entry => ({ ...entry, surfaces: entry.surfaces.filter(id => id !== surfaceId) }))
     .filter(entry => entry.surfaces.length || entry.tap);
 
-/** The thread with the client's messages up to `upTo` marked as read. */
+/** The thread with the mark of the client's messages up to `upTo` turned to `mark`; one without a mark gets none. */
 export const marked = (entries: Entry[], upTo: string, mark: string): Entry[] =>
-  entries.map(entry => (entry.from === 'client' && entry.message <= upTo ? { ...entry, mark } : entry));
+  entries.map(entry => (entry.from === 'client' && entry.mark !== null && entry.message <= upTo ? { ...entry, mark } : entry));
 
 /** The thread with a side's reaction on a message, in place of the one it gave before. */
 export const reacted = (entries: Entry[], message: string, reaction: Reaction): Entry[] => {

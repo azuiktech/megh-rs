@@ -10,7 +10,7 @@ Format:
 ```
 
 ## 2026-12-22
-- Green checks: Rust formatted with rustfmt's defaults, clippy clean, both web packages linted with oxlint. Breaking: `Where::not` is now `std::ops::Not`, so calling it needs `use std::ops::Not` (issue #387)
+- Green checks: Rust formatted with rustfmt's defaults, clippy clean, both web packages linted with oxlint. Breaking: `Where::not` is now `std::ops::Not`, so calling it needs `use std::ops::Not` (PR #388, issue #387)
 
 ## 2026-12-20
 - An entity's schema as an a2ui custom component: `Schema::component::<T>()` leaves out `tenant_id`, `id` and `deleted_at` and makes each property bindable (a2ui's `Dynamic…` types), with its description, enum and format kept, plus `weight`; `Schema` converts to a JSON `Value` for trika's `Catalog::with_component`; `only` and `without` drop what they leave out from `required`; the billing types have schemas (PR #369, issue #368)

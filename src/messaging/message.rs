@@ -21,7 +21,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 use validator::Validate;
 
-use super::surface::{Frame, Surface};
+use super::surface::Surface;
 use crate::auth::AccessToken;
 use crate::auth::rest::{ApiError, AppContext, Input};
 use crate::event::{
@@ -83,35 +83,15 @@ pub enum Avatar {
     Text(String),
 }
 
-/// An icon the client draws: a name it maps to its own icon set, or an SVG path.
-#[derive(Debug, Clone)]
-pub enum Icon {
-    Name(String),
-    Svg(String),
-}
-
-impl Icon {
-    pub fn name(name: impl Into<String>) -> Self {
-        Self::Name(name.into())
-    }
-
-    fn value(&self) -> Value {
-        match self {
-            Self::Name(name) => json!(name),
-            Self::Svg(path) => json!({"svgPath": path}),
-        }
-    }
-}
-
 /// A `chrono` format for the time shown under a message.
 #[derive(Debug, Clone, Copy)]
 pub struct TimeFormat(pub &'static str);
 
-/// The icons of a message that is sent and of one that is read.
+/// The emoji of a message that is sent and of one that is read.
 #[derive(Debug, Clone)]
 pub struct ReadMark {
-    pub sent: Icon,
-    pub read: Icon,
+    pub sent: String,
+    pub read: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -127,6 +107,20 @@ pub struct Message {
     pub reply_to: Option<Uuid>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// The sender's avatar, drawn beside the message.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub avatar: Option<Value>,
+    /// The time shown with the message.
+    #[serde(default)]
+    pub time: Option<String>,
+    /// The emoji of the message's read state.
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// What the sender's renderer sent beside the body, such as a2ui's data model; megh does not read it.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub metadata: Value,
     pub created_at: DateTime<Utc>,
 }
 
@@ -157,21 +151,21 @@ impl Message {
     }
 }
 
-/// An event between the two sides; a read carries the a2ui updates that turn the read mark.
+/// An event between the two sides; a read carries the emoji of what was read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     pub from: Party,
     pub to: Party,
     pub signal: Signal,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub updates: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// What travels on a pair's topic.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Delivery {
-    Message(Message),
+    Message(Box<Message>),
     Event(Notice),
 }
 
@@ -232,6 +226,32 @@ pub(super) fn pair(from: Party, to: Party) -> Result<(Uuid, Uuid, &'static str),
     }
 }
 
+/// What is kept of a message besides who sends it to whom and when.
+struct Draft {
+    body: Value,
+    avatar: Option<Value>,
+    time: Option<String>,
+    marks: Option<ReadMark>,
+    metadata: Value,
+}
+
+impl Draft {
+    /// What a browser sends: a body and what its renderer put beside it.
+    fn posted(body: Value, metadata: Value) -> Self {
+        let metadata = match metadata {
+            Value::Null => json!({}),
+            given => given,
+        };
+        Self {
+            body,
+            avatar: None,
+            time: None,
+            marks: None,
+            metadata,
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct Row {
     tenant_id: Uuid,
@@ -242,6 +262,10 @@ struct Row {
     body: Column<Value>,
     reply_to: Option<Uuid>,
     reactions: Column<Vec<Reaction>>,
+    avatar: Option<Column<Value>>,
+    time: Option<String>,
+    mark: Option<String>,
+    metadata: Column<Value>,
     created_at: DateTime<Utc>,
 }
 
@@ -259,9 +283,14 @@ impl Row {
             body: self.body.0,
             reply_to: self.reply_to,
             reactions: self.reactions.0,
+            avatar: self.avatar.map(|avatar| avatar.0),
+            time: self.time,
+            mark: self.mark,
+            metadata: self.metadata.0,
             created_at: self.created_at,
         };
-        let data = serde_json::to_value(Delivery::Message(message.clone())).unwrap_or_default();
+        let data =
+            serde_json::to_value(Delivery::Message(Box::new(message.clone()))).unwrap_or_default();
         let event = Event::new(
             topic(self.tenant_id, Some(self.client_id), Some(self.member_id)),
             data,
@@ -343,14 +372,14 @@ impl Messaging {
         }
     }
 
-    /// Sends the surface, framed as configured, from one side of a client and a member to the other.
+    /// Sends the surface, with the avatar, time and read mark configured, from one side of a client and a member to the other.
     pub async fn send(
         &self,
         surface: Surface,
         from: Party,
         to: Party,
     ) -> Result<Message, MessagingError> {
-        self.store(self.body(&surface, from), from, to, None).await
+        self.store(self.draft(&surface, from), from, to, None).await
     }
 
     /// Sends the surface as a reply to `message`, from its recipient to its sender.
@@ -360,7 +389,7 @@ impl Messaging {
         message: &Message,
     ) -> Result<Message, MessagingError> {
         self.store(
-            self.body(&surface, message.to),
+            self.draft(&surface, message.to),
             message.to,
             message.from,
             Some(message.id),
@@ -376,25 +405,25 @@ impl Messaging {
         to: Party,
     ) -> Result<(), MessagingError> {
         let (client, member, _) = pair(from, to)?;
-        let updates = match &signal {
+        let mark = match &signal {
             Signal::Read(up_to) => self.read(client, member, from, *up_to).await?,
             Signal::Reacted { message, emoji } => self
                 .react(client, member, from, *message, emoji)
                 .await
-                .map(|_| Vec::new())?,
+                .map(|()| None)?,
             Signal::Opened
             | Signal::TypingOn
             | Signal::TypingOff
             | Signal::ThinkingOn
             | Signal::ThinkingOff
             | Signal::Moved(_)
-            | Signal::Custom(_) => Vec::new(),
+            | Signal::Custom(_) => None,
         };
         let data = serde_json::to_value(Delivery::Event(Notice {
             from,
             to,
             signal,
-            updates,
+            mark,
         }))
         .unwrap_or_default();
         self.broker
@@ -415,7 +444,7 @@ impl Messaging {
                 .then(move |delivery| messaging.clone().greeted(me, delivery))
                 .for_each(move |delivery| {
                     match delivery {
-                        Delivery::Message(message) => listener(message),
+                        Delivery::Message(message) => listener(*message),
                         Delivery::Event(_) => (),
                     }
                     ready(())
@@ -463,18 +492,29 @@ impl Messaging {
     ) -> Result<(), MessagingError> {
         let (client_id, member_id, _) = pair(me, client)?;
         let fresh = self.count(client_id, member_id).await? == 0;
+        let Draft {
+            body,
+            avatar,
+            time,
+            marks,
+            metadata,
+        } = self.draft(&greeting, me);
         let message = Message {
             id: Uuid::now_v7(),
             from: me,
             to: client,
-            body: self.body(&greeting, me),
+            body,
             reply_to: None,
             reactions: Vec::new(),
+            avatar,
+            time,
+            mark: marks.map(|marks| marks.sent),
+            metadata,
             created_at: Utc::now(),
         };
         let event = Event::new(
             topic(self.tenant_id, Some(client_id), Some(member_id)),
-            serde_json::to_value(Delivery::Message(message)).unwrap_or_default(),
+            serde_json::to_value(Delivery::Message(Box::new(message))).unwrap_or_default(),
         );
         OptionFuture::from(fresh.then(|| self.broker.publish(event))).await;
         Ok(())
@@ -492,7 +532,7 @@ impl Messaging {
         match self.count(client_id, member_id).await? {
             1 => self
                 .insert(
-                    self.body(&greeting, answer.to),
+                    self.draft(&greeting, answer.to),
                     (answer.to, answer.from),
                     None,
                     id,
@@ -513,32 +553,27 @@ impl Messaging {
             .await
     }
 
-    fn body(&self, surface: &Surface, from: Party) -> Value {
-        json!(surface.framed(&Uuid::now_v7().to_string(), &self.frame(from.id())))
-    }
-
-    fn frame(&self, sender: Uuid) -> Frame {
-        Frame {
-            avatar: self.avatar.map(|avatar| avatar_component(avatar(sender))),
+    fn draft(&self, surface: &Surface, from: Party) -> Draft {
+        Draft {
+            body: json!(surface.messages(&Uuid::now_v7().to_string())),
+            avatar: self.avatar.map(|avatar| avatar_field(avatar(from.id()))),
             time: self
                 .timestamp
                 .map(|format| Utc::now().format(format.0).to_string()),
-            mark: self
-                .read_mark
-                .as_ref()
-                .map(|mark| (mark.sent.value(), mark.read.value())),
+            marks: self.read_mark.clone(),
+            metadata: json!({}),
         }
     }
 
     async fn store(
         &self,
-        body: Value,
+        draft: Draft,
         from: Party,
         to: Party,
         reply_to: Option<Uuid>,
     ) -> Result<Message, MessagingError> {
         let (message, event) = self
-            .insert(body, (from, to), reply_to, Uuid::now_v7(), Utc::now())
+            .insert(draft, (from, to), reply_to, Uuid::now_v7(), Utc::now())
             .await?
             .delivered();
         self.broker.publish(event).await;
@@ -548,22 +583,23 @@ impl Messaging {
     /// Keeps a message; one that answers another must answer a message of the same pair (`NotFound` otherwise).
     async fn insert(
         &self,
-        body: Value,
+        draft: Draft,
         (from, to): (Party, Party),
         reply_to: Option<Uuid>,
         id: Uuid,
         at: DateTime<Utc>,
     ) -> Result<Row, MessagingError> {
         let (client, member, sender) = pair(from, to)?;
+        let (mark, mark_read) = draft.marks.map(|marks| (marks.sent, marks.read)).unzip();
         let row: Option<Row> = Db::query_as(
-            "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8
+            "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to, avatar, time, mark, mark_read, metadata)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
              WHERE $8::uuid IS NULL OR EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND id = $8)
              RETURNING *",
         )
         .sqlite(
-            "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to)
-             SELECT $1, $2, $3, $4, $5, $6, $7, $8
+            "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to, avatar, time, mark, mark_read, metadata)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
              WHERE $8 IS NULL OR EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND id = $8)
              RETURNING *",
         )
@@ -572,9 +608,14 @@ impl Messaging {
         .bind(client)
         .bind(member)
         .bind(sender)
-        .bind(Column(body))
+        .bind(Column(draft.body))
         .bind(at)
         .bind(reply_to)
+        .bind(draft.avatar.map(Column))
+        .bind(draft.time)
+        .bind(mark)
+        .bind(mark_read)
+        .bind(Column(draft.metadata))
         .fetch_optional(&self.pool)
         .await?;
         row.ok_or(MessagingError::NotFound)
@@ -617,30 +658,27 @@ impl Messaging {
             .map(drop)
     }
 
-    /// Marks read what the other side sent `reader` up to `up_to`; answers the a2ui updates of their read marks.
+    /// Marks read what the other side sent `reader` up to `up_to`; answers the emoji their marks turned to.
     async fn read(
         &self,
         client: Uuid,
         member: Uuid,
         reader: Party,
         up_to: Uuid,
-    ) -> Result<Vec<Value>, sqlx::Error> {
+    ) -> Result<Option<String>, sqlx::Error> {
         let sender = match reader {
             Party::Client(_) => "member",
             Party::Member(_) => "client",
         };
-        let marked: Vec<(Option<String>, Option<Column<Value>>)> = Db::query_as(
-            "UPDATE messages SET read_at = now(),
-                    body = COALESCE(jsonb_set(body, '{0,createSurface,dataModel,meta,mark}', body #> '{0,createSurface,dataModel,meta,read}'), body)
+        let marked: Vec<(Option<String>,)> = Db::query_as(
+            "UPDATE messages SET read_at = now(), mark = COALESCE(mark_read, mark)
              WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3 AND sender = $4 AND id <= $5 AND read_at IS NULL
-             RETURNING body #>> '{0,createSurface,surfaceId}', body #> '{0,createSurface,dataModel,meta,read}'",
+             RETURNING mark_read",
         )
         .sqlite(concat!(
-            "UPDATE messages SET read_at = ", crate::sqlite_now!(), ",
-                    body = CASE WHEN body -> '$[0].createSurface.dataModel.meta.read' IS NULL THEN body
-                                ELSE json_set(body, '$[0].createSurface.dataModel.meta.mark', json(body -> '$[0].createSurface.dataModel.meta.read')) END
+            "UPDATE messages SET read_at = ", crate::sqlite_now!(), ", mark = COALESCE(mark_read, mark)
              WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3 AND sender = $4 AND id <= $5 AND read_at IS NULL
-             RETURNING body ->> '$[0].createSurface.surfaceId', body -> '$[0].createSurface.dataModel.meta.read'",
+             RETURNING mark_read",
         ))
         .bind(self.tenant_id)
         .bind(client)
@@ -649,10 +687,7 @@ impl Messaging {
         .bind(up_to)
         .fetch_all(&self.pool)
         .await?;
-        Ok(marked
-            .into_iter()
-            .filter_map(|(id, read)| Some(read_update(id?, read?.0)))
-            .collect())
+        Ok(marked.into_iter().find_map(|(mark,)| mark))
     }
 
     /// Who `me` is to the broker's authorizer: `me` in this tenant, never sent anywhere, so it is not signed.
@@ -695,20 +730,12 @@ impl Messaging {
     }
 }
 
-fn avatar_component(avatar: Avatar) -> Value {
+fn avatar_field(avatar: Avatar) -> Value {
     match avatar {
-        Avatar::Image(url) => {
-            json!({"id": "avatar", "component": "Image", "url": url, "variant": "avatar"})
-        }
-        Avatar::Vector(path) => {
-            json!({"id": "avatar", "component": "Icon", "name": {"svgPath": path}})
-        }
-        Avatar::Text(text) => json!({"id": "avatar", "component": "Text", "text": text}),
+        Avatar::Image(url) => json!({"image": url}),
+        Avatar::Vector(path) => json!({"vector": path}),
+        Avatar::Text(text) => json!({"text": text}),
     }
-}
-
-fn read_update(surface_id: String, icon: Value) -> Value {
-    json!({"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/meta/mark", "value": icon}})
 }
 
 /// Which end of the messages `limit` keeps: the oldest (catching up after an id) or the latest (a first look).
@@ -834,6 +861,9 @@ struct Posted {
     body: Value,
     #[serde(default)]
     reply_to: Option<Uuid>,
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    metadata: Value,
 }
 
 #[derive(Debug, Deserialize, Validate, ToSchema)]
@@ -843,7 +873,7 @@ struct Signalled {
     signal: Signal,
 }
 
-/// Sends `body` from the signed-in client to the member.
+/// Sends `body`, and `metadata` beside it, from the signed-in client to the member.
 #[utoipa::path(
     post,
     path = "/tenants/{tenant_id}/members/{member_id}/messages",
@@ -871,7 +901,7 @@ async fn send(
     Ok(Json(
         messaging
             .store(
-                posted.body,
+                Draft::posted(posted.body, posted.metadata),
                 Party::Client(token.sub),
                 Party::Member(posted.member_id),
                 posted.reply_to,

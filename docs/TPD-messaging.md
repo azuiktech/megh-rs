@@ -10,7 +10,7 @@ Decided by the user:
 - **Tenant:** a scope bound once, when messaging is constructed. One tenant's messages never reach another.
 - **API:** `send(card, from, to)`; `send_event(signal, from, to)` for what is not a message (typing now, more such as waiting later); the backend listens with `on` and `on_event` the same way the browser does. No ids, surface ids or broker calls in user code.
 - **a2ui:** minimal code, structs and serde, a2ui 1.0 (trika-rs is a reference, not a dependency). Plain text is an a2ui `Text`. A fluent builder with canned helpers; one button alone, rows, columns and several cards work.
-- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text (`variant: "avatar"`); a timestamp; a read mark that is just an icon (`check`, `doneAll`). The client maps icon names to its icon set; `svgPath` is the rare case.
+- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text; a timestamp; a read mark that is an emoji character. All three are fields of the message, not parts of its surface (#385).
 - **Transport:** HTTP and SSE over the existing broker, very minimal glue, as kyrios-rs does it (store, then publish with the message id; a `HistoryProvider` reads the store). (a) a browser that is offline queues its sends; (b) the broker holds what is sent while the browser is away and delivers it on reconnect; (c) on reconnect the browser gets everything since the last it had, from the broker's queue or from the database. After a restart the browser fetches with `since`; the queue is not stored.
 - **Forms from a schema:** little helpers layered on the builder. A typed value is the body of a card, with an optional title and subtitle and a row of buttons (approve/reject, or send). A filled value is shown as fields; an empty or prefilled form is inputs from a JSON schema, an entity's own (`ToSchema`) or any schema. A receipt or a payment is a filled form; a client intake is a form from the client's schema. Raw a2ui is a schema with optional data filled.
 - **Labels:** a message may carry labels, plain strings shown with it.
@@ -26,24 +26,23 @@ Decided by the user:
 
 ## Built
 
-- `migrations/{postgres,sqlite}/0001_initial.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at, reactions jsonb, reply_to uuid)`.
+- `migrations/{postgres,sqlite}/0001_initial.sql`: `messages (tenant_id, id, client_id, member_id, sender, body jsonb, read_at, created_at, reactions jsonb, reply_to uuid, avatar jsonb, time text, mark text, mark_read text, metadata jsonb)`.
 - `src/messaging/surface.rs`:
   - `Surface` (`new`, `text`, `title`, `subtitle`, `image`, `field`, `fields`, `rows`, `button`, `row`, `column`, `card`, `carousel`, `input`, `number`, `text_area` (a multi-line `TextField`, variant `longText`), `choice`, `calendar`, `inputs`, `filled`, `labels`, `messages`), canned `approval`, `selection`, `login`, `logout`, `times`, `date`, `range`, `intake`, `feedback(Scale)` (a rating, a comment `text_area` and Send).
   - `title` is a bold `Text` (a2ui 1.0 `Text` has only `body` and `caption`), `subtitle` a caption. `image(url, text)` is an `Image` with `text` as its description. `fields(&value)`: one `field` per property of a serializable value, in its order; a property with no value is left out. `rows(&[T])`: a header row of the property names, then one row of values per item, every cell of equal weight so the columns line up.
   - A label is the schema's `title`, else the property name with `_` as spaces and a capital first letter (`postal_code` is "Postal code"), in `inputs`, `fields` and `rows`.
-  - `row`, `column`, `card` and `carousel` rename the components their closure returns under the nesting component's id (`c1_c0`), so any surface nests, canned ones included (`column(|_| Surface::intake())`).
+  - `row`, `column`, `card` and `carousel` give each component their closure returns an id of its own, so any surface nests, canned ones included (`column(|_| Surface::intake())`).
   - `inputs(Schema)`: per property, in order: an enum is a `choice`, a `date`/`date-time` a `calendar`, a number a `number`, a boolean a `CheckBox`, an object a nested column of its own inputs (bound under `/{name}/…`), anything else an `input`; each is labelled, choices and dates too. `filled(&data)`: the data model the inputs show.
   - `Schema::of::<T: ToSchema>()` resolves `$ref`, merges `allOf` (a flattened struct's fields come first) and takes a nullable `oneOf` or `type` as its type; `Schema::from(Value)` does the same for any schema; `without(&[..])` drops properties. `intake()` is the `Client` schema without `tenant_id`, `id`, `attributes`, `created_at`, `updated_at` and `deleted_at`.
   - `labels(&[..])`: a row of caption texts first in the message.
-  - `attachment(label, key)`: `{"component": "Attachment", "catalogId": "azuik.com:megh", "label", "value": {"@path": "/key"}}`, its value a list of file data, carried in the buttons' context like any input. `attached(&[FileData])`: per file an `Image` (`image/*`, with the name as description), `AudioPlayer` (`audio/*`) or `Video` (`video/*`) with `url: fileUri`, none for another type; then the file's name as a caption and a Download button opening `{fileUri}?download`.
-  - Every button's `event.context` binds each top-level key of the surface's inputs, so the action carries what was filled.
+  - `attachment(label, key)`: `{"component": "Attachment", "catalogId": "azuik.com:megh", "label", "value": {"@path": "/key"}}`, its value a list of file data, sent with the surface's data. `attached(&[FileData])`: per file an `Image` (`image/*`, with the name as description), `AudioPlayer` (`audio/*`) or `Video` (`video/*`) with `url: fileUri`, none for another type; then the file's name as a caption and a Download button opening `{fileUri}?download`.
   - a2ui 1.0 as `@a2ui/web_core` 0.15.0 bundles it: `"version": "1.0"`, a binding is `{"@path": …}`, a function call `{"@call": …}`, and a component id is an identifier (a nested id is `c0_c1`).
-  - The frame of avatar, timestamp and read mark wraps a sent surface; the mark is an `Icon` bound to `/meta/mark` in the data model, which holds the sent and read icons beside the filled data.
+  - A sent surface carries nothing but its own components: the avatar, time and read mark are fields of the message (see Chat surfaces).
 - `Cargo.toml`: `serde_json` and `utoipa` with `preserve_order`, so JSON keys and schema properties keep their declared order.
 - `src/messaging/message.rs`:
   - `Messaging::new(pool, broker, tenant_id)`, `with_avatar(fn(Uuid) -> Avatar)`, `with_timestamp(TimeFormat)`, `with_read_mark(ReadMark)`.
   - `send(surface, from, to) -> Message`: stored, then published on `tenants/{t}/clients/{client}/members/{member}` with the message id as event id. A pair of two members or two clients is `MessagingError::NotAPair`.
-  - `send_event(Signal, from, to)`: `TypingOn`, `TypingOff`, `Read(up_to)`; published, not stored. A read marks what the other side sent up to `up_to` (`read_at`, the stored mark turned to the read icon) and carries the a2ui `updateDataModel` messages that turn the mark.
+  - `send_event(Signal, from, to)`: `TypingOn`, `TypingOff`, `Read(up_to)`; published, not stored. A read marks what the other side sent up to `up_to` (`read_at`, the kept mark turned to the read emoji) and carries that emoji as `mark`.
   - `on(me, |Message|)`, `on_event(me, |Notice|)`: follow `me`'s topics on the broker (a member hears all its clients) and are not handed `me`'s own.
   - `History`: the broker's `HistoryProvider` for these topics, from `messages`; `*` for either side is any. A first look (`history_limit`) gives the latest `limit` messages, oldest first; a catch-up after an id gives the oldest after it.
   - `with_files_at(base)`: the absolute URL the routes are mounted at (`https://app.example.com/api/v1`); a file's `fileUri` is `{base}/tenants/{tenant_id}/attachments/{id}`, which an `<img>`, the download button and a model all load.
@@ -83,7 +82,7 @@ Decided by the user:
 As its developer writes it, XYZ Salon: each item of the chat (text, quick replies with icons, a product catalog with images, prices and counts, booking times with a calendar behind More, a reaction, an attachment, feedback, a client intake bound to `Client`) and the website. `// NEW` marks what #337 added. An icon name is one of the basic catalog's (a2ui 1.0 `Icon`), else an `svgPath`.
 
 Built, by file:
-- `src/messaging/surface.rs`: `Reply` and `quick_replies` (at most 13; a button with an icon has a `Row` of `Icon` and label); every button's context binds the surface's inputs and its filled data, a value the button names itself kept; `Schema::only`; `Scale::{Words, Icons, Slider}` (`Stars` removed), feedback sent as `rating`; `Surface::a2ui` keeps every message with its own surface id, renames `root` to `content` and puts the frame (its components in `createSurface.components`, the mark in `dataModel`) on a list that creates its surface.
+- `src/messaging/surface.rs`: `Reply` and `quick_replies` (at most 13; a button with an icon has a `Row` of `Icon` and label); `Schema::only`; `Scale::{Words, Icons, Slider}` (`Stars` removed), feedback sent as `rating`; `Surface::a2ui` keeps every message as written.
 - `src/messaging/message.rs`: `Signal` gains `Opened`, `ThinkingOn`, `ThinkingOff`, `Reacted`, `Custom(Value)` (no longer `Copy`); `Reaction`, `Message.reactions`, `Message::action`, `Message::text`, `Action`; a reaction replaces the reactor's earlier one on that message; `with_greeting`: `on` answers `Opened` from a client with no stored messages by publishing the greeting, and stores it 1 ms before the client's first message when that is the pair's only one; `Party::id` is public; the browser's `send` route writes the guest (`answered`).
 - `src/messaging/identity.rs`: the guest route takes the client from the bearer token (#345: tenant-matching, signed here, expired less than a year ago), else the session, else a new uuid v7 written nowhere; `answered` inserts the guest row (`ON CONFLICT DO NOTHING`) and keeps it in the session when there is one.
 - `src/auth/token.rs`: `JwtSession::decode` is `pub(crate)`. `messages.reactions` and `reply_to` in `migrations/{postgres,sqlite}/0001_initial.sql`.
@@ -244,7 +243,7 @@ impl Message {
 pub struct Action { pub name: String, pub surface_id: String, pub context: Value }
 impl Surface {
     pub fn quick_replies(self, key: &str, replies: &[Reply]) -> Self;
-    pub fn a2ui(messages: Vec<Value>) -> Self;       // a model's own a2ui, every message kept with its surfaceId, framed
+    pub fn a2ui(messages: Vec<Value>) -> Self;       // a model's own a2ui, every message as written
 }
 pub struct Reply { /* label, value, icon */ }
 impl Reply {
@@ -285,7 +284,7 @@ export class ChatElement extends LitElement {
 
 **Stored.** A reaction is kept on its message (`messages.reactions`), so it shows after a reload. Opened, typing, thinking and custom events are published, not stored.
 
-**Tests.** `tests/messaging_surface_test.rs`: quick replies with and without an icon; context carries filled data; `Schema::only`; each `Scale`; `Surface::a2ui` keeps every message and id, framed. `tests/messaging_broker_test.rs`: each new signal reaches the other side; a reaction is stored and in history; `Message::action` and `Message::text`. `tests/messaging_identity_test.rs`: a visit writes no client and no session; a reload is the same guest; the first answer writes the guest, the greeting and the answer; `identify` after that. `ui/sdk/test/messaging.test.ts`: the client's own message is heard. `ui/a2ui/test/chat.test.ts`: greeting with no history; both sides drawn in order; a press posts the action; the composer posts a `Text` surface; a reaction; indicators; a custom event both ways; `moved` reconnects.
+**Tests.** `tests/messaging_surface_test.rs`: quick replies with and without an icon; `Schema::only`; each `Scale`; `Surface::a2ui` keeps every message as written. `tests/messaging_broker_test.rs`: each new signal reaches the other side; a reaction is stored and in history; `Message::action` and `Message::text`. `tests/messaging_identity_test.rs`: a visit writes no client and no session; a reload is the same guest; the first answer writes the guest, the greeting and the answer; `identify` after that. `ui/sdk/test/messaging.test.ts`: the client's own message is heard. `ui/a2ui/test/chat.test.ts`: greeting with no history; both sides drawn in order; a press posts the action; the composer posts a `Text` surface; a reaction; indicators; a custom event both ways; `moved` reconnects.
 
 ### Reply-to (PRD 11.2, #337)
 
@@ -341,18 +340,83 @@ let catalog = Catalog::basic()                                          // trika
 - Tests: `tests/messaging_surface_test.rs` (15): the default fields left out and the rest kept in order, then `weight`; read-only fields and `attributes` kept; `without` and `only`; keeping a default-dropped field from `Schema::of`; a field left out is no longer required; each property's dynamic type; a format and an enum on the literal branch; `weight`; the component described as its entity; each billing entity and every property described, its enums as enums.
 - Checked against trika (local `f79833a`, `a2ui-express` 0.4.3): a catalog of the basic one plus `Client`, `Subscription`, `SubscriptionItem`, `Plan`, `PlanPrice` and `AddOn` loads in the crate; the prompt lists each component with its description, every data property bindable (only `weight` static, as in the basic catalog), its enums and descriptions; a surface with literal and `@path` properties passes `catalog.check`. A live agent (`Format::a2ui`, `catalog.guard()`, compact prompt) drew a `Column` of `Client` and `Subscription`, every property bound to its data model, in one call that compiled.
 
+### Chat surfaces (#385)
+
+megh carries messages between two parties, a person or a program, and reads none of their data. `<megh-chat>` draws the other side's a2ui and passes back what the user did.
+
+**Rules.**
+1. A surface is the sender's a2ui, sent and drawn unchanged: never renamed, wrapped or edited.
+2. The avatar, time and read mark are fields of the message, drawn around the surface. The read mark is an emoji character, as a reaction is.
+3. The open surface is the other side's newest surface in the thread. A tap or any message the user sends closes it, and so does a newer message that is not an update of it; an update (`updateComponents`, `updateDataModel`) leaves it open. A reaction, typing or another signal closes nothing.
+4. A closed surface stays on screen with its values. Its inputs and postback buttons cannot be used; a button without a postback (`openUrl`) stays usable.
+5. A surface is non-blocking unless its `createSurface.metadata.extensions.megh_blocking` is `true`, which any sender, a model included, writes. While a blocking surface with a postback button is open, the typing box is off.
+6. A tap shows in the thread as the user's message: its `userMessage`, else the action's name.
+7. When the sender set `sendDataModel`, every message the user sends while that surface is open carries its data as `metadata.a2uiRendererDataModel`. Only the open surface is sent. A closed form shows the values it was sent with, after a reload too.
+8. A surface the chat cannot draw, an unknown component included, is answered with a2ui's `error` message, from the library's own validation, once: none is sent for a surface whose error is already in the thread, after a reload too.
+9. A host page may add its own catalogs.
+
+**Wire.**
+```json
+{"id": "…", "from": {}, "to": {}, "avatar": {"image": "…"}, "time": "Tue 10:15", "mark": "✓",
+ "reply_to": null, "reactions": [], "body": [], "metadata": {}}
+{"kind": "event", "signal": {"read": "…"}, "mark": "✓✓"}
+```
+
+**Interfaces.**
+```rust
+impl Surface { pub fn blocking(self) -> Self; }          // builder surfaces; a model writes the extension itself
+pub struct ReadMark { pub sent: String, pub read: String }
+pub struct Message { /* … */ pub avatar: Option<Value>, pub time: Option<String>, pub mark: Option<String>, pub metadata: Value }
+pub struct Notice { /* … */ pub mark: Option<String> }   // replaces `updates`; `Icon` is removed
+```
+```ts
+chat.send(body, replyTo?, metadata?)                     // ui/sdk Chat; POST …/messages takes {body, reply_to?, metadata?}
+class ChatElement { catalogs: Catalog<ComponentApi>[] }  // property, not an attribute
+```
+
+**Calling code.**
+```rust
+messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).await?;
+```
+
+**Stored.** `messages` gains `avatar`, `time`, `mark`, `mark_read` and `metadata` in `0001_initial.sql`; an existing database is altered by hand.
+
+**Look.** `<megh-chat>` adds one default stylesheet to the page it is in (`<style data-megh-chat>`, once, however many chats). Every rule is under `:where()`, so any rule of the host's wins.
+- The client's messages (the person using the chat) are bubbles on the right, the other side's on the left; the time and read mark sit under the message; the typing box is a rounded bar.
+- A closed surface's `a2ui-surface` carries `data-closed`; the open one does not. Under it the `--a2ui-*` variables make each field's value read as plain text and each button muted. A link button stays usable.
+- While the typing box is off (rule 5), its placeholder is "Choose an option above".
+
+```ts
+<a2ui-surface data-closed .surface=${surface}></a2ui-surface>   // closed; a host styles megh-chat a2ui-surface[data-closed]
+```
+
+**Freezing.** The renderer has no read-only mode, so the chat derives the basic catalog (`Catalog.derive`, same id): each input and Button sets `inert` on itself once its surface is closed. Checked in the built-in browser: a frozen button sends nothing, a frozen field takes no focus, an `openUrl` button still opens.
+
+**Web chat source.** `ui/a2ui` is written afresh; typing, thinking, reactions, reply, the read mark, attachments, custom events, `moved` and the guest token keep working.
+
+**Tests.** Each rule has a test that fails first: Rust tests for the builder, the message fields, storage and history; `ui/a2ui` tests on the real a2ui library; then a live run in a real browser with screenshots.
+
+**Work.**
+- [x] Rules 1 and 2: surfaces unchanged, avatar, time and mark on the message (issue #385)
+- [x] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
+- [x] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
+- [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
+- [x] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
+- [ ] Entity components (#381)
+- [ ] One form of editable and fixed fields (#370)
+
 ## Decided, not built
 
-Nothing.
+Only the unmarked items under Work.
 
 ## Open
 
 - A guest token keeps working until it expires (the token lifetime): a widget that misses `Moved` (offline at that moment) and sends before its next renewal stores that message under the guest. The client routes do not check that `sub` is a live client, so a member token there is taken as a client.
 - `on` subscribes in a spawned task, so a message sent in the same instant as `on` is called may not be heard live (it is in history).
 - The browser's offline queue is in memory: a page reload while offline loses it.
-- A ready-made `updateDataModel` of the whole model (`path` omitted or `/`) replaces the frame's `meta` too, so the read mark is lost on that surface.
+- A host page's own catalog decides for itself whether its inputs stay usable after their surface closes: the chat freezes the basic catalog and `Attachment` only.
+- The event stream marks no end of history, so an `error` waits for 500 ms without a message; a history delivery stalled longer than that can send it twice.
+- Messages posted from the browser carry no avatar, time or mark: the route's `Messaging` has none configured.
 - `<megh-chat>` takes its client from the guest route (cases A and B); case C's bearer token is not carried by the element.
 - A visitor who comes back over a year after its token expired, or whose website storage was cleared, is a new guest, the earlier unanswered greeting lost (nothing was stored).
-- The read mark's `doneAll` is not in `@a2ui/web_core` 0.16's icon list; a surface naming it fails validation and is not drawn. A name from the list or an `svgPath` works.
-- A press is not drawn, so after a reload a form shows as it was sent, not as it was filled.
 - a2ui's `ChoicePicker` binds a list: a picked value arrives in the context as `["…"]`.

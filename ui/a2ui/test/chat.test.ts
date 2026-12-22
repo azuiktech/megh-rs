@@ -3,7 +3,7 @@
 // - On connect it asks the guest route (`POST {base}/tenants/{tenant}/guests`, with the cookie) for its client,
 //   follows that client's conversation with the member, and sends `opened` once that stream is open.
 // - Every message of both sides is a2ui; each surface is drawn in order, marked `data-from="client"` or `"member"`;
-//   `deleteSurface` removes it; a notice's `updates` go to the renderer.
+//   `deleteSurface` removes it.
 // - A press is sent as `{"version": "1.0", "action": {…}}`. The composer sends the typed text as a surface of one
 //   `Text` (a uuid v7 surface id); typing sends `typing_on` on the first input and `typing_off` on send.
 // - The member's typing shows `.typing`, its thinking `.thinking`, until it stops or its next message.
@@ -100,7 +100,7 @@ function message(id: string, from: 'member' | 'client', body: unknown, reactions
   return { kind: 'message', id, from: me, to: other, body, reply_to, reactions, created_at: '2026-11-29T10:00:00Z' };
 }
 
-const notice = (signal: unknown, updates?: unknown[]) => ({ kind: 'event', from: { member: 'm1' }, to: { client: 'c1' }, signal, ...(updates ? { updates } : {}) });
+const notice = (signal: unknown) => ({ kind: 'event', from: { member: 'm1' }, to: { client: 'c1' }, signal });
 const posted = (path: string) => requests.filter(request => request.path === `/tenants/t1/members/m1/${path}`).map(request => request.body);
 const drawn = (chat: ChatElement) => Array.from(chat.querySelectorAll('[data-from]'));
 
@@ -180,14 +180,6 @@ describe('megh-chat', () => {
     expect(posted('events')).not.toContainEqual({ signal: { read: 'x2' } });
   });
 
-  it('applies a notice updates, such as the read mark', async () => {
-    const chat = await open();
-    FakeSource.last.emit(topic('c1'), message('x1', 'client', surface('s1', [{ id: 'root', component: 'Text', text: { '@path': '/meta/mark' } }], { meta: { mark: 'check' } })));
-    await vi.waitFor(() => expect(drawn(chat)[0]?.textContent).toContain('check'));
-    FakeSource.last.emit(topic('c1'), notice({ read: 'x1' }, [{ version: '1.0', updateDataModel: { surfaceId: 's1', path: '/meta/mark', value: 'doneAll' } }]));
-    await vi.waitFor(() => expect(drawn(chat)[0]?.textContent).toContain('doneAll'));
-  });
-
   it('reacts to a message and shows reactions from history and from notices', async () => {
     const chat = await open();
     FakeSource.last.emit(topic('c1'), message('x1', 'member', text('s1', 'Booked!'), [{ from: { member: 'm1' }, emoji: '❤️' }]));
@@ -253,17 +245,13 @@ describe('megh-chat', () => {
     expect(drawn(chat)[0].querySelector('blockquote.reply')).toBeNull();
   });
 
-  it('quotes only what a framed message says, not its avatar, time or labels', async () => {
+  it('quotes only what a message says, not its labels', async () => {
     const chat = await open();
     FakeSource.last.emit(topic('c1'), message('x1', 'member', surface('s1', [
-      { id: 'root', component: 'Row', children: ['avatar', 'body'] },
-      { id: 'avatar', component: 'Text', text: 'XS' },
-      { id: 'body', component: 'Column', children: ['labels', 'c0', 'footer'] },
+      { id: 'root', component: 'Column', children: ['labels', 'c0'] },
       { id: 'labels', component: 'Row', children: ['label0'] },
       { id: 'label0', component: 'Text', variant: 'caption', text: 'urgent' },
       { id: 'c0', component: 'Text', text: 'Which day suits you?' },
-      { id: 'footer', component: 'Row', children: ['time'] },
-      { id: 'time', component: 'Text', variant: 'caption', text: 'Sun 14:09' },
     ])));
     FakeSource.last.emit(topic('c1'), message('x2', 'client', text('s2', 'Monday'), [], 'x1'));
     await vi.waitFor(() => expect(drawn(chat)[1]?.querySelector('blockquote.reply')?.textContent?.trim()).toBe('Which day suits you?'));

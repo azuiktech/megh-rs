@@ -6,7 +6,7 @@
 #[path = "common/identity.rs"]
 mod common;
 
-use common::{Browser, Fallible, Salon, action};
+use common::{Browser, Fallible, Salon, filled};
 use megh::messaging::Surface;
 use serde_json::json;
 
@@ -35,7 +35,7 @@ async fn main() -> Fallible<()> {
     browser
         .press(&asked, "submit", json!({"contact": email}))
         .await?;
-    let contact = action(&salon.heard().await?)["contact"]
+    let contact = filled(&salon.heard().await?)["contact"]
         .as_str()
         .unwrap_or_default()
         .to_string();
@@ -50,7 +50,7 @@ async fn main() -> Fallible<()> {
                 .await?;
             let form = browser.next().await?;
             browser.press(&form, "submit", json!({"first_name": "Grace", "last_name": "Hopper", "name": "Grace Hopper", "email": contact})).await?;
-            let details = action(&salon.heard().await?);
+            let details = filled(&salon.heard().await?);
             salon.verify(&mut browser).await?;
             salon
                 .api("PATCH", &format!("clients/{guest}"), details)

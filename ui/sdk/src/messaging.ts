@@ -32,6 +32,14 @@ export interface Message {
   /** The message of the same conversation this one answers. */
   reply_to: string | null
   reactions: Reaction[]
+  /** The sender's avatar: `{image}`, `{vector}` or `{text}`. */
+  avatar: unknown
+  /** The time shown with the message. */
+  time: string | null
+  /** The emoji of the message's read state. */
+  mark: string | null
+  /** What the sender's renderer sent beside the body, such as a2ui's data model. */
+  metadata: unknown
   created_at: string
 }
 
@@ -40,8 +48,8 @@ export interface Notice {
   from: Party
   to: Party
   signal: Signal
-  /** a2ui updates that turn the read mark, on a read. */
-  updates?: unknown[]
+  /** The emoji of what was read, on a read. */
+  mark?: string
 }
 
 export interface ChatConfig {
@@ -101,9 +109,9 @@ export class Chat {
     this.#notices.push(listener)
   }
 
-  /** Sends `body`; with `reply_to`, as the answer to that message. */
-  send(body: unknown, reply_to?: string): Promise<void> {
-    return this.#enqueue({ path: 'messages', payload: reply_to ? { body, reply_to } : { body } })
+  /** Sends `body`; with `reply_to`, as the answer to that message; `metadata` goes beside the body. */
+  send(body: unknown, reply_to?: string, metadata?: unknown): Promise<void> {
+    return this.#enqueue({ path: 'messages', payload: { body, reply_to, metadata } })
   }
 
   send_event(signal: Signal): Promise<void> {

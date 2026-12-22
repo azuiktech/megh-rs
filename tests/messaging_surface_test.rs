@@ -36,6 +36,11 @@ fn root(all: &[Value]) -> &Value {
     by_id(all, &json!("root"))
 }
 
+/// Whether the button's event holds no context: nothing is copied into it.
+fn bare(event: &Value) -> bool {
+    event["context"].is_null() || event["context"] == json!({})
+}
+
 #[test]
 fn the_messages_are_a2ui_one_point_zero_create_then_update() {
     let messages = Surface::new().text("Hello").messages("s1");
@@ -304,15 +309,13 @@ fn feedback_is_sent_as_the_action_rating() {
         let all = components(Surface::feedback(scale));
         let send = of(&all, "Button")[0];
         assert_eq!(send["action"]["event"]["name"], "rating");
-        assert_eq!(
-            send["action"]["event"]["context"]["rating"],
-            json!({"@path": "/rating"})
-        );
+        assert!(bare(&send["action"]["event"]));
+        assert!(all.iter().any(|c| c["value"]["@path"] == "/rating"));
     });
 }
 
 #[test]
-fn each_feedback_icon_sends_its_own_rating_with_the_comment() {
+fn each_feedback_icon_sends_only_its_own_rating() {
     let all = components(Surface::feedback(Scale::Icons {
         icon: "star",
         count: 3,
@@ -321,14 +324,17 @@ fn each_feedback_icon_sends_its_own_rating_with_the_comment() {
         .iter()
         .map(|star| star["action"]["event"].clone())
         .collect::<Vec<_>>();
-    assert!(ratings.iter().all(|event| event["name"] == "rating"
-        && event["context"]["comment"] == json!({"@path": "/comment"})));
+    assert!(ratings.iter().all(|event| event["name"] == "rating"));
     assert_eq!(
         ratings
             .iter()
-            .map(|event| event["context"]["rating"].clone())
+            .map(|event| event["context"].clone())
             .collect::<Vec<_>>(),
-        [json!(1), json!(2), json!(3)]
+        [
+            json!({"rating": 1}),
+            json!({"rating": 2}),
+            json!({"rating": 3})
+        ]
     );
 }
 
@@ -578,21 +584,12 @@ fn filled_data_is_the_data_model_the_inputs_show() {
 }
 
 #[test]
-fn a_button_carries_every_input_of_its_surface_in_its_context() {
+fn a_button_carries_none_of_its_surfaces_inputs_in_its_context() {
     let surface = Surface::new()
         .card(|c| c.inputs(Schema::of::<Intake>().without(&["secret"])))
         .row(|r| r.button("Send", "submit"));
     let all = components(surface);
-    let context = of(&all, "Button")[0]["action"]["event"]["context"].clone();
-    let keys = ["name", "age", "tier", "born", "agreed", "town"];
-    assert_eq!(
-        context,
-        Value::Object(
-            keys.iter()
-                .map(|k| (k.to_string(), json!({"@path": format!("/{k}")})))
-                .collect()
-        )
-    );
+    assert!(bare(&of(&all, "Button")[0]["action"]["event"]));
 }
 
 #[test]
@@ -784,10 +781,7 @@ fn an_attachment_is_megh_s_component_bound_to_its_key_and_its_files_are_answered
             json!({"@path": "/photos"})
         )
     );
-    assert_eq!(
-        of(&all, "Button")[0]["action"]["event"]["context"],
-        json!({"photos": {"@path": "/photos"}})
-    );
+    assert!(bare(&of(&all, "Button")[0]["action"]["event"]));
     assert!(well_formed(&all));
 }
 
@@ -906,23 +900,6 @@ fn there_are_at_most_thirteen_quick_replies() {
     );
 }
 
-// ── Filled data in a button's context ───────────────────────────────────────────────────────────────────────────────
-
-#[test]
-fn a_buttons_context_carries_the_filled_data_too() {
-    let all = components(
-        Surface::new()
-            .input("Name", "name")
-            .button("Go", "go")
-            .filled(&json!({"service": "mens_haircut"})),
-    );
-    let context = of(&all, "Button")[0]["action"]["event"]["context"].clone();
-    assert_eq!(
-        context,
-        json!({"name": {"@path": "/name"}, "service": {"@path": "/service"}})
-    );
-}
-
 // ── Schema::only ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -949,8 +926,7 @@ fn only_keeps_the_named_properties() {
 
 // ── A ready-made a2ui surface (Surface::a2ui) ───────────────────────────────────────────────────────────────────────
 //
-// `Surface::a2ui(messages)`: every message kept, in order, with its own surfaceId. The component `root` is renamed
-// `content` (and what names it follows); a list with `createSurface` gets the frame's `root` holding `content`.
+// `Surface::a2ui(messages)`: every message kept, in order, with its own surfaceId, and nothing renamed or added.
 
 fn order() -> Vec<Value> {
     vec![
@@ -1008,13 +984,9 @@ fn a_ready_made_list_keeps_every_message_in_order_with_its_own_surface_id() {
 }
 
 #[test]
-fn a_ready_made_root_is_renamed_content_under_the_frames_root() {
+fn a_ready_made_root_stays_the_root() {
     let all = all_components(&Surface::a2ui(order()).messages("ignored"));
-    assert_eq!(root(&all)["children"], json!(["content"]));
-    assert_eq!(
-        by_id(&all, &json!("content"))["children"],
-        json!(["item", "send"])
-    );
+    assert_eq!(root(&all)["children"], json!(["item", "send"]));
     assert_eq!(all.iter().filter(|c| c["id"] == "root").count(), 1);
 }
 
@@ -1028,17 +1000,17 @@ fn a_ready_made_components_actions_are_kept_as_they_are() {
 }
 
 #[test]
-fn a_root_given_in_create_surface_is_renamed_too() {
+fn a_root_given_in_create_surface_is_kept_too() {
     let created = vec![
         json!({"version": "1.0", "createSurface": {"surfaceId": "hi", "components": [{"id": "root", "component": "Text", "text": "Hello"}]}}),
     ];
     let all = all_components(&Surface::a2ui(created).messages("ignored"));
-    assert_eq!(by_id(&all, &json!("content"))["text"], "Hello");
-    assert_eq!(root(&all)["children"], json!(["content"]));
+    assert_eq!(root(&all)["text"], "Hello");
+    assert_eq!(all.len(), 1);
 }
 
 #[test]
-fn an_update_only_list_is_renamed_and_not_framed() {
+fn an_update_only_list_is_sent_as_it_is() {
     let update = vec![
         json!({"version": "1.0", "updateComponents": {"surfaceId": "order", "components": [{"id": "root", "component": "Column", "children": ["item"]}]}}),
     ];
@@ -1047,7 +1019,7 @@ fn an_update_only_list_is_renamed_and_not_framed() {
     let all = all_components(&messages);
     assert_eq!(
         all.iter().map(|c| c["id"].clone()).collect::<Vec<_>>(),
-        [json!("content")]
+        [json!("root")]
     );
 }
 

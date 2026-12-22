@@ -1,6 +1,7 @@
-import { css, html, nothing } from 'lit';
+import { css, html, nothing, type PropertyValues } from 'lit';
 import { z } from 'zod';
 import { A2uiLitElement, Catalog, DynamicStringSchema, DynamicValueSchema } from '@a2ui/web_core/v1_0';
+import { closed } from './freeze';
 
 /** Where attachments go: the API base, the tenant and the member the signed-in client talks to. */
 export type Place = { base: string; tenant: string; member: string; token?: string };
@@ -42,6 +43,11 @@ export abstract class AttachmentElement extends A2uiLitElement<typeof Attachment
     li { display: flex; align-items: center; gap: var(--a2ui-spacing-xs, 0.25rem); padding: 2px 8px; border: var(--a2ui-border, 1px solid #ccc); border-radius: 999px; }
     button { border: none; background: none; cursor: pointer; font: inherit; }
   `;
+
+  protected updated(changed: PropertyValues): void {
+    super.updated(changed);
+    this.toggleAttribute('inert', closed(this));
+  }
 
   private files(): FileData[] {
     return FileDataListSchema.safeParse(this.controller.props?.value).data ?? [];

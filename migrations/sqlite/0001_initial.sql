@@ -610,6 +610,11 @@ CREATE TABLE IF NOT EXISTS messages (
     reactions TEXT NOT NULL DEFAULT '[]',
     reply_to BLOB,
     created_at TEXT NOT NULL ON CONFLICT REPLACE DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00')),
+    avatar TEXT,
+    time TEXT,
+    mark TEXT,
+    mark_read TEXT,
+    metadata TEXT NOT NULL DEFAULT '{}',
     PRIMARY KEY (tenant_id, id)
 );
 CREATE INDEX IF NOT EXISTS messages_pair ON messages (tenant_id, client_id, member_id, id);

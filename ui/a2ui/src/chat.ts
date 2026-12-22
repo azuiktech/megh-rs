@@ -163,15 +163,16 @@ export class ChatElement extends LitElement {
     return surfaces.length ? { a2uiRendererDataModel: { version: '1.0', surfaces: Object.fromEntries(surfaces) } } : undefined;
   }
 
-  /** Sends what the user says or taps, with the open surface's data, and closes that surface; false, with the surface
-   *  open again, when the server refuses it. */
+  /** Sends what the user says or taps, with the open surface's data, and closes that surface; false when the server
+   *  refuses it, with the surface open again unless something since has closed or replaced it. */
   #post(body: unknown, reply_to?: string): Promise<boolean> {
     const metadata = this.#carried();
     const held = this.open;
-    this.open = [];
+    const shut: string[] = [];
+    this.open = shut;
     const sent = this.#chat?.send(body, reply_to, metadata) ?? Promise.resolve();
     return sent.then(() => true, () => {
-      this.open = this.open.length ? this.open : held;
+      this.open = this.open === shut ? held : this.open;
       return false;
     });
   }

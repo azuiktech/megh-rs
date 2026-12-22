@@ -141,8 +141,13 @@ export class Chat {
    *  keeps the rest. */
   #flush(): Promise<void> {
     const drain = (): Promise<void> => this.#drain()
-    this.#flushing = this.#flushing?.then(drain, drain) ?? drain()
-    return this.#flushing
+    const flushing = this.#flushing?.then(drain, drain) ?? drain()
+    const settled = (): void => {
+      if (this.#flushing === flushing) this.#flushing = undefined
+    }
+    void flushing.then(settled, settled)
+    this.#flushing = flushing
+    return flushing
   }
 
   async #drain(): Promise<void> {

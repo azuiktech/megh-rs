@@ -484,7 +484,11 @@ impl Messaging {
                     ..
                 }),
             ) => self.greet(greeting(), me, *from).await,
-            (Some(greeting), Delivery::Message(message)) => self.welcome(greeting(), message).await,
+            (Some(greeting), Delivery::Message(message))
+                if matches!(message.from, Party::Client(_)) =>
+            {
+                self.welcome(greeting(), message).await
+            }
             _ => Ok(()),
         };
         done.unwrap_or_else(|error| tracing::warn!(%error, "greeting"));

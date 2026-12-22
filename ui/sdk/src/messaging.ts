@@ -89,7 +89,7 @@ export class Chat {
   #config: ChatConfig
   #source: Source
   #queue: Outgoing[] = []
-  #flushing: Promise<void> | undefined
+  #flushing: Promise<void> = Promise.resolve()
   #messages: ((message: Message) => void)[] = []
   #notices: ((notice: Notice) => void)[] = []
 
@@ -137,9 +137,11 @@ export class Chat {
     return this.#flush()
   }
 
-  /** Sends the queue in order; stops at the first send that cannot reach the server and keeps the rest. */
+  /** Sends the queue in order, one drain after another; a drain stops at the first send that cannot reach the server and
+   *  keeps the rest. */
   #flush(): Promise<void> {
-    this.#flushing ??= this.#drain().finally(() => (this.#flushing = undefined))
+    const drain = (): Promise<void> => this.#drain()
+    this.#flushing = this.#flushing.then(drain, drain)
     return this.#flushing
   }
 

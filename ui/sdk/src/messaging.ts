@@ -110,8 +110,8 @@ export class Chat {
   }
 
   /** Sends `body`; with `reply_to`, as the answer to that message; `metadata` goes beside the body. */
-  send(body: unknown, reply_to?: string, _metadata?: unknown): Promise<void> {
-    return this.#enqueue({ path: 'messages', payload: reply_to ? { body, reply_to } : { body } })
+  send(body: unknown, reply_to?: string, metadata?: unknown): Promise<void> {
+    return this.#enqueue({ path: 'messages', payload: { body, reply_to, metadata } })
   }
 
   send_event(signal: Signal): Promise<void> {

@@ -1,6 +1,5 @@
 //! Surface: a fluent builder of a2ui 1.0 messages.
 
-use itertools::Itertools;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -278,179 +277,6 @@ fn beneath(mut component: Value, prefix: &str) -> Value {
     component
 }
 
-/// Every button's event carries the inputs and the filled data of the surface, each top-level key bound, so the action
-/// holds what was filled and chosen; a value the button names itself is kept.
-fn answering(components: Vec<Value>, data: &Value) -> Vec<Value> {
-    let inputs = components
-        .iter()
-        .filter_map(|c| {
-            c["value"]["@path"]
-                .as_str()?
-                .split('/')
-                .nth(1)
-                .map(str::to_string)
-        })
-        .collect::<Vec<_>>();
-    let filled = data
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(key, _)| key.clone());
-    let context = Value::Object(
-        inputs
-            .into_iter()
-            .chain(filled)
-            .unique()
-            .map(|key| (key.clone(), bound(&key)))
-            .collect(),
-    );
-    components
-        .into_iter()
-        .map(|component| with_context(component, &context))
-        .collect()
-}
-
-fn with_context(mut component: Value, context: &Value) -> Value {
-    component
-        .pointer_mut("/action/event")
-        .and_then(Value::as_object_mut)
-        .into_iter()
-        .for_each(|event| {
-            let named = event.get("context").cloned().unwrap_or_default();
-            event.insert("context".to_string(), merged(context.clone(), named));
-        });
-    component
-}
-
-/// `root` renamed `content` in a ready-made message's components, and wherever a component names it.
-fn rerooted(mut message: Value) -> Value {
-    let rename = |name: &mut Value| {
-        Some(name)
-            .filter(|name| *name == "root")
-            .into_iter()
-            .for_each(|name| *name = json!("content"))
-    };
-    ["/createSurface/components", "/updateComponents/components"]
-        .iter()
-        .for_each(|path| {
-            message
-                .pointer_mut(path)
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-                .for_each(|component| {
-                    ["id", "child"]
-                        .iter()
-                        .for_each(|key| component.get_mut(*key).into_iter().for_each(rename));
-                    component
-                        .get_mut("children")
-                        .and_then(Value::as_array_mut)
-                        .into_iter()
-                        .flatten()
-                        .for_each(rename);
-                })
-        });
-    message
-}
-
-/// What surrounds a surface when it is sent: the sender's avatar, the time shown, and the read mark's icons
-/// (sent, read), kept in the data model so a read can change it.
-#[derive(Default)]
-pub(super) struct Frame {
-    pub avatar: Option<Value>,
-    pub time: Option<String>,
-    pub mark: Option<(Value, Value)>,
-}
-
-impl Frame {
-    fn footer(&self) -> Vec<Value> {
-        let time = self.time.iter().map(
-            |text| json!({"id": "time", "component": "Text", "variant": "caption", "text": text}),
-        );
-        let mark = self
-            .mark
-            .iter()
-            .map(|_| json!({"id": "mark", "component": "Icon", "name": bound("meta/mark")}));
-        time.chain(mark).collect()
-    }
-
-    fn wrap(&self, top: &[String]) -> Vec<Value> {
-        let footer = self.footer();
-        let ids = footer
-            .iter()
-            .map(|part| part["id"].clone())
-            .collect::<Vec<_>>();
-        let row =
-            (!ids.is_empty()).then(|| json!({"id": "footer", "component": "Row", "children": ids}));
-        let body = top
-            .iter()
-            .map(|id| json!(id))
-            .chain(row.iter().map(|_| json!("footer")))
-            .collect::<Vec<_>>();
-        let outer = self
-            .avatar
-            .iter()
-            .map(|_| json!("avatar"))
-            .chain([json!("body")])
-            .collect::<Vec<_>>();
-        let frame = [
-            json!({"id": "root", "component": "Row", "children": outer}),
-            json!({"id": "body", "component": "Column", "children": body}),
-        ];
-        frame
-            .into_iter()
-            .chain(self.avatar.clone())
-            .chain(row)
-            .chain(footer)
-            .collect()
-    }
-
-    /// The data model: the surface's data, and the read mark's icons under `meta`.
-    fn model(&self, data: &Value) -> Value {
-        let meta = self.mark.as_ref().map_or(
-            json!({}),
-            |(sent, read)| json!({"meta": {"mark": sent, "sent": sent, "read": read}}),
-        );
-        let model = merged(data.clone(), meta);
-        model
-            .as_object()
-            .filter(|fields| !fields.is_empty())
-            .map_or(json!({}), |_| json!({"dataModel": model}))
-    }
-
-    fn is_empty(&self) -> bool {
-        self.avatar.is_none() && self.time.is_none() && self.mark.is_none()
-    }
-
-    /// The frame's components around the top-level ids: a column of them when there is nothing to frame them with.
-    fn around(&self, top: &[String]) -> Vec<Value> {
-        match self.is_empty() {
-            true => vec![json!({"id": "root", "component": "Column", "children": top})],
-            false => self.wrap(top),
-        }
-    }
-
-    /// A ready-made `createSurface` with the frame around its content and the read mark in its data model.
-    fn framing(&self, message: Value) -> Value {
-        let create = &message["createSurface"];
-        let components = create["components"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(self.around(&["content".to_string()]));
-        let model = self.model(&create["dataModel"]);
-        let framed = merged(
-            merged(
-                create.clone(),
-                json!({"components": components.collect::<Vec<_>>()}),
-            ),
-            model,
-        );
-        merged(message, json!({"createSurface": framed}))
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Surface {
     components: Vec<Value>,
@@ -458,6 +284,7 @@ pub struct Surface {
     data: Value,
     labels: Vec<String>,
     ready: Option<Vec<Value>>,
+    blocking: bool,
 }
 
 impl Surface {
@@ -466,7 +293,7 @@ impl Surface {
     }
 
     /// A model's own a2ui 1.0 messages (`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`), each
-    /// kept in order with its own surface id; when sent, its `root` is renamed `content` and framed like any surface.
+    /// sent as written.
     pub fn a2ui(messages: Vec<Value>) -> Self {
         Self {
             ready: Some(messages),
@@ -476,45 +303,46 @@ impl Surface {
 
     /// The surface, sent as blocking: while it is open the typing box is off.
     pub fn blocking(self) -> Self {
-        unimplemented!("#385")
-    }
-
-    /// The a2ui 1.0 messages that create the surface `surface_id` and fill it.
-    pub fn messages(&self, surface_id: &str) -> Vec<Value> {
-        self.framed(surface_id, &Frame::default())
-    }
-
-    pub(super) fn framed(&self, surface_id: &str, frame: &Frame) -> Vec<Value> {
-        match &self.ready {
-            Some(messages) => messages
-                .iter()
-                .cloned()
-                .map(rerooted)
-                .map(|message| framed_ready(message, frame))
-                .collect(),
-            None => self.built(surface_id, frame),
+        Self {
+            blocking: true,
+            ..self
         }
     }
 
-    fn built(&self, surface_id: &str, frame: &Frame) -> Vec<Value> {
+    /// The a2ui 1.0 messages that create the surface `surface_id` and fill it; a model's own are as it wrote them.
+    pub fn messages(&self, surface_id: &str) -> Vec<Value> {
+        self.ready.clone().unwrap_or_else(|| self.built(surface_id))
+    }
+
+    fn built(&self, surface_id: &str) -> Vec<Value> {
         let (top, labels) = self.labelled();
-        let outer = frame.around(&top);
-        let components = answering(
-            outer
-                .into_iter()
-                .chain(labels)
-                .chain(self.components.clone())
-                .collect(),
-            &self.data,
-        );
-        let create = merged(
-            json!({"surfaceId": surface_id, "catalogId": CATALOG, "sendDataModel": true}),
-            frame.model(&self.data),
-        );
+        let root = json!({"id": "root", "component": "Column", "children": top});
+        let components = [root]
+            .into_iter()
+            .chain(labels)
+            .chain(self.components.clone())
+            .collect::<Vec<_>>();
         vec![
-            json!({"version": VERSION, "createSurface": create}),
+            json!({"version": VERSION, "createSurface": self.created(surface_id)}),
             json!({"version": VERSION, "updateComponents": {"surfaceId": surface_id, "components": components}}),
         ]
+    }
+
+    /// What `createSurface` says: the data filled, when there is any, and that the surface blocks, when it does.
+    fn created(&self, surface_id: &str) -> Value {
+        let create = json!({"surfaceId": surface_id, "catalogId": CATALOG, "sendDataModel": true});
+        let data = self
+            .data
+            .as_object()
+            .filter(|fields| !fields.is_empty())
+            .map(|fields| json!({"dataModel": fields}));
+        let blocks = self
+            .blocking
+            .then(|| json!({"metadata": {"extensions": {"megh_blocking": true}}}));
+        merged(
+            merged(create, data.unwrap_or_default()),
+            blocks.unwrap_or_default(),
+        )
     }
 
     /// The top-level ids with the labels' row first, and the labels' components.
@@ -933,13 +761,5 @@ impl Surface {
             json!({"id": id, "component": "Button", "child": format!("{id}i"), "action": action});
         let shown = json!({"id": format!("{id}i"), "component": "Icon", "name": icon});
         self.push(id, vec![button, shown])
-    }
-}
-
-/// A ready-made message as it is sent: one that creates its surface gets the frame.
-fn framed_ready(message: Value, frame: &Frame) -> Value {
-    match message.get("createSurface") {
-        Some(_) => frame.framing(message),
-        None => message,
     }
 }

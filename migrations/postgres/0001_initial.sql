@@ -681,6 +681,11 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     reactions JSONB NOT NULL DEFAULT '[]',
     reply_to UUID,
+    avatar JSONB,
+    time TEXT,
+    mark TEXT,
+    mark_read TEXT,
+    metadata JSONB NOT NULL DEFAULT '{}',
     PRIMARY KEY (tenant_id, id)
 );
 CREATE INDEX IF NOT EXISTS messages_pair ON messages (tenant_id, client_id, member_id, id);

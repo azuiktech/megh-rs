@@ -217,7 +217,7 @@ impl Salon {
         browser
             .press(&picked, "submit", json!({"stylist": self.stylists[0].1}))
             .await?;
-        let stylist = action(&self.heard().await?)["stylist"]
+        let stylist = filled(&self.heard().await?)["stylist"]
             .as_str()
             .ok_or("no stylist")?
             .to_string();
@@ -233,7 +233,7 @@ impl Salon {
         browser
             .press(&day, "times", json!({"date": next_weekday().to_string()}))
             .await?;
-        let date: NaiveDate = action(&self.heard().await?)["date"]
+        let date: NaiveDate = filled(&self.heard().await?)["date"]
             .as_str()
             .ok_or("no date")?
             .parse()?;
@@ -256,7 +256,7 @@ impl Salon {
         browser
             .press(&offered, "submit", json!({"slot": times[0].1}))
             .await?;
-        let at = action(&self.heard().await?)["slot"].clone();
+        let at = filled(&self.heard().await?)["slot"].clone();
         Ok(Choice {
             stylist,
             slot: slots
@@ -297,7 +297,7 @@ impl Salon {
         browser
             .press(&asked, "verify", json!({"code": code()}))
             .await?;
-        let typed = action(&self.heard().await?)["code"].clone();
+        let typed = filled(&self.heard().await?)["code"].clone();
         (typed == json!(code()))
             .then_some(())
             .ok_or_else(|| "wrong code".into())
@@ -372,9 +372,12 @@ impl Salon {
     }
 }
 
-/// The action's context, from a message the browser sent.
-pub fn action(message: &Message) -> Value {
-    message.body["action"]["context"].clone()
+/// What was filled in the surface pressed, from the data model the browser sent beside its action.
+pub fn filled(message: &Message) -> Value {
+    let surface = message.body["action"]["surfaceId"]
+        .as_str()
+        .unwrap_or_default();
+    message.metadata["a2uiRendererDataModel"]["surfaces"][surface].clone()
 }
 
 fn next_weekday() -> NaiveDate {
@@ -546,13 +549,17 @@ impl Browser {
         .map(|_| ())
     }
 
-    /// What the renderer sends when a button of `message` is pressed with the inputs filled as `context`.
-    pub async fn press(&mut self, message: &Value, name: &str, context: Value) -> Fallible<()> {
-        let surface = message["body"][0]["createSurface"]["surfaceId"].clone();
-        let pressed = json!({"version": "1.0", "action": {"name": name, "surfaceId": surface, "context": context}});
+    /// What the renderer sends when a button of `message` is pressed with its inputs holding `data`.
+    pub async fn press(&mut self, message: &Value, name: &str, data: Value) -> Fallible<()> {
+        let surface = message["body"][0]["createSurface"]["surfaceId"]
+            .as_str()
+            .ok_or("no surface")?;
+        let pressed = json!({"version": "1.0", "action": {"name": name, "surfaceId": surface, "context": {}}});
+        let metadata =
+            json!({"a2uiRendererDataModel": {"version": "1.0", "surfaces": {surface: data}}});
         self.post(
             &format!("tenants/{}/members/{}/messages", self.tenant, self.member),
-            json!({"body": pressed}),
+            json!({"body": pressed, "metadata": metadata}),
         )
         .await
         .map(|_| ())

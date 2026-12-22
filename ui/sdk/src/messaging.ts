@@ -89,7 +89,7 @@ export class Chat {
   #config: ChatConfig
   #source: Source
   #queue: Outgoing[] = []
-  #flushing: Promise<void> = Promise.resolve()
+  #flushing: Promise<void> | undefined
   #messages: ((message: Message) => void)[] = []
   #notices: ((notice: Notice) => void)[] = []
 
@@ -141,7 +141,7 @@ export class Chat {
    *  keeps the rest. */
   #flush(): Promise<void> {
     const drain = (): Promise<void> => this.#drain()
-    this.#flushing = this.#flushing.then(drain, drain)
+    this.#flushing = this.#flushing?.then(drain, drain) ?? drain()
     return this.#flushing
   }
 

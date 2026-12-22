@@ -38,7 +38,9 @@ class FakeSource {
   close() {}
 }
 
-type Posted = { body: any; reply_to?: string; metadata?: any };
+type RendererData = { version: string; surfaces: Record<string, object> };
+/** What the chat posts to `…/messages`; of the body (a2ui: a surface, an action or an error) only the error is looked into. */
+type Posted = { body: { version?: string; error?: { surfaceId: string } }; reply_to?: string; metadata?: { a2uiRendererDataModel?: RendererData } };
 let sent: Posted[];
 
 beforeEach(() => {
@@ -159,8 +161,8 @@ function fill(input: HTMLInputElement, value: string): void {
 
 describe('a surface as sent', () => {
   const named = surface('s1', column(
-    [{ id: 'avatar', component: 'Text', text: 'Alpha' }] as { id: string }[],
-    [{ id: 'time', component: 'Text', text: 'Bravo' }] as { id: string }[],
+    [{ id: 'avatar', component: 'Text', text: 'Alpha' }] as { id: string; component: string; text: string }[],
+    [{ id: 'time', component: 'Text', text: 'Bravo' }] as { id: string; component: string; text: string }[],
   ));
 
   it('quotes every Text of it, whatever the component id', async () => {

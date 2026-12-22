@@ -84,7 +84,9 @@ impl Db {
             Some("postgres" | "postgresql") => sqlx::PgPool::connect(url).await.map(Db::Postgres),
             #[cfg(feature = "sqlite")]
             Some("sqlite") => sqlx::SqlitePool::connect(url).await.map(Db::Sqlite),
-            _ => Err(sqlx::Error::Configuration(format!("no driver for {url}").into())),
+            _ => Err(sqlx::Error::Configuration(
+                format!("no driver for {url}").into(),
+            )),
         }
     }
 
@@ -123,20 +125,28 @@ impl Db {
 /// The scripts of one driver's migration set, in order.
 macro_rules! migrations {
     ($driver:literal) => {
-        [
-            include_str!(concat!("../../migrations/", $driver, "/0001_initial.sql")),
-        ]
+        [include_str!(concat!(
+            "../../migrations/",
+            $driver,
+            "/0001_initial.sql"
+        ))]
     };
 }
 use migrations;
 
 /// Runs each script on `pool`, one after the other.
-async fn run_scripts<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, scripts: &[&'static str]) -> Result<(), sqlx::Error>
+async fn run_scripts<DB: sqlx::Database>(
+    pool: &sqlx::Pool<DB>,
+    scripts: &[&'static str],
+) -> Result<(), sqlx::Error>
 where
     for<'p> &'p sqlx::Pool<DB>: sqlx::Executor<'p, Database = DB>,
 {
     use futures_util::{StreamExt, TryStreamExt};
-    futures_util::stream::iter(scripts).then(|script| sqlx::raw_sql(script).execute(pool)).try_for_each(|_| async { Ok(()) }).await
+    futures_util::stream::iter(scripts)
+        .then(|script| sqlx::raw_sql(script).execute(pool))
+        .try_for_each(|_| async { Ok(()) })
+        .await
 }
 
 impl Tx {
@@ -202,18 +212,30 @@ impl<T> RowOnSqlite for T {}
 /// A value a statement binds, through its own `sqlx::Type` on every driver; owned, or borrowed for `'q`.
 pub trait Param<'q>: Send + 'q {
     #[cfg(feature = "postgres")]
-    fn add_postgres(self: Box<Self>, arguments: &mut sqlx::postgres::PgArguments) -> Result<(), BoxDynError>;
+    fn add_postgres(
+        self: Box<Self>,
+        arguments: &mut sqlx::postgres::PgArguments,
+    ) -> Result<(), BoxDynError>;
     #[cfg(feature = "sqlite")]
-    fn add_sqlite(self: Box<Self>, arguments: &mut sqlx::sqlite::SqliteArguments<'q>) -> Result<(), BoxDynError>;
+    fn add_sqlite(
+        self: Box<Self>,
+        arguments: &mut sqlx::sqlite::SqliteArguments<'q>,
+    ) -> Result<(), BoxDynError>;
 }
 
 impl<'q, T: OnPostgres<'q> + OnSqlite<'q> + Send + 'q> Param<'q> for T {
     #[cfg(feature = "postgres")]
-    fn add_postgres(self: Box<Self>, arguments: &mut sqlx::postgres::PgArguments) -> Result<(), BoxDynError> {
+    fn add_postgres(
+        self: Box<Self>,
+        arguments: &mut sqlx::postgres::PgArguments,
+    ) -> Result<(), BoxDynError> {
         sqlx::Arguments::add(arguments, *self)
     }
     #[cfg(feature = "sqlite")]
-    fn add_sqlite(self: Box<Self>, arguments: &mut sqlx::sqlite::SqliteArguments<'q>) -> Result<(), BoxDynError> {
+    fn add_sqlite(
+        self: Box<Self>,
+        arguments: &mut sqlx::sqlite::SqliteArguments<'q>,
+    ) -> Result<(), BoxDynError> {
         sqlx::Arguments::add(arguments, *self)
     }
 }
@@ -306,7 +328,12 @@ impl Db {
 
 impl Statement<'_> {
     fn new(standard: String) -> Self {
-        Statement { standard, postgres: None, sqlite: None, params: vec![] }
+        Statement {
+            standard,
+            postgres: None,
+            sqlite: None,
+            params: vec![],
+        }
     }
 }
 
@@ -343,14 +370,20 @@ macro_rules! builder {
 
 builder!(Query, Query);
 builder!(QueryAs<T>, (|statement| QueryAs(statement, PhantomData)));
-builder!(QueryScalar<T>, (|statement| QueryScalar(statement, PhantomData)));
+builder!(
+    QueryScalar<T>,
+    (|statement| QueryScalar(statement, PhantomData))
+);
 
 impl Db {
     pub async fn get<T: Table>(&self, key: impl Into<Key>) -> ApiResult<T> {
         crud::get(self, &key.into()).await
     }
 
-    pub async fn list<T: Table + serde::Serialize>(&self, request: &ListRequest) -> ApiResult<Page<T>> {
+    pub async fn list<T: Table + serde::Serialize>(
+        &self,
+        request: &ListRequest,
+    ) -> ApiResult<Page<T>> {
         crud::list(self, request).await
     }
 
@@ -410,37 +443,84 @@ impl Tx {
 macro_rules! run {
     ($statement:expr, $on:expr, $make:ident, $method:ident, $then:expr) => {{
         #[allow(unused_variables)]
-        let Statement { standard, postgres, sqlite, params } = $statement;
+        let Statement {
+            standard,
+            postgres,
+            sqlite,
+            params,
+        } = $statement;
         match $on {
             #[cfg(feature = "postgres")]
-            On::Db(Db::Postgres(pool)) => sqlx::$make(&numbered(&postgres.unwrap_or(standard)), postgres_arguments(params)?).$method(pool).await.map($then),
+            On::Db(Db::Postgres(pool)) => sqlx::$make(
+                &numbered(&postgres.unwrap_or(standard)),
+                postgres_arguments(params)?,
+            )
+            .$method(pool)
+            .await
+            .map($then),
             #[cfg(feature = "postgres")]
-            On::Tx(Tx::Postgres(tx)) => sqlx::$make(&numbered(&postgres.unwrap_or(standard)), postgres_arguments(params)?).$method(&mut **tx).await.map($then),
+            On::Tx(Tx::Postgres(tx)) => sqlx::$make(
+                &numbered(&postgres.unwrap_or(standard)),
+                postgres_arguments(params)?,
+            )
+            .$method(&mut **tx)
+            .await
+            .map($then),
             #[cfg(feature = "sqlite")]
-            On::Db(Db::Sqlite(pool)) => sqlx::$make(&sqlite.unwrap_or(standard), sqlite_arguments(params)?).$method(pool).await.map($then),
+            On::Db(Db::Sqlite(pool)) => {
+                sqlx::$make(&sqlite.unwrap_or(standard), sqlite_arguments(params)?)
+                    .$method(pool)
+                    .await
+                    .map($then)
+            }
             #[cfg(feature = "sqlite")]
-            On::Tx(Tx::Sqlite(tx)) => sqlx::$make(&sqlite.unwrap_or(standard), sqlite_arguments(params)?).$method(&mut **tx).await.map($then),
+            On::Tx(Tx::Sqlite(tx)) => {
+                sqlx::$make(&sqlite.unwrap_or(standard), sqlite_arguments(params)?)
+                    .$method(&mut **tx)
+                    .await
+                    .map($then)
+            }
         }
     }};
 }
 
 impl Query<'_> {
     pub async fn execute<'a>(self, on: impl Into<On<'a>>) -> Result<Done, sqlx::Error> {
-        run!(self.0, on.into(), query_with, execute, |done| Done(done.rows_affected()))
+        run!(self.0, on.into(), query_with, execute, |done| Done(
+            done.rows_affected()
+        ))
     }
 }
 
 impl<T: Record> QueryAs<'_, T> {
     pub async fn fetch_all<'a>(self, on: impl Into<On<'a>>) -> Result<Vec<T>, sqlx::Error> {
-        run!(self.0, on.into(), query_as_with, fetch_all, std::convert::identity)
+        run!(
+            self.0,
+            on.into(),
+            query_as_with,
+            fetch_all,
+            std::convert::identity
+        )
     }
 
     pub async fn fetch_one<'a>(self, on: impl Into<On<'a>>) -> Result<T, sqlx::Error> {
-        run!(self.0, on.into(), query_as_with, fetch_one, std::convert::identity)
+        run!(
+            self.0,
+            on.into(),
+            query_as_with,
+            fetch_one,
+            std::convert::identity
+        )
     }
 
     pub async fn fetch_optional<'a>(self, on: impl Into<On<'a>>) -> Result<Option<T>, sqlx::Error> {
-        run!(self.0, on.into(), query_as_with, fetch_optional, std::convert::identity)
+        run!(
+            self.0,
+            on.into(),
+            query_as_with,
+            fetch_optional,
+            std::convert::identity
+        )
     }
 }
 
@@ -454,11 +534,17 @@ where
     }
 
     pub async fn fetch_one<'a>(self, on: impl Into<On<'a>>) -> Result<T, sqlx::Error> {
-        QueryAs::<(T,)>(self.0, PhantomData).fetch_one(on).await.map(|(value,)| value)
+        QueryAs::<(T,)>(self.0, PhantomData)
+            .fetch_one(on)
+            .await
+            .map(|(value,)| value)
     }
 
     pub async fn fetch_optional<'a>(self, on: impl Into<On<'a>>) -> Result<Option<T>, sqlx::Error> {
-        QueryAs::<(T,)>(self.0, PhantomData).fetch_optional(on).await.map(|row| row.map(|(value,)| value))
+        QueryAs::<(T,)>(self.0, PhantomData)
+            .fetch_optional(on)
+            .await
+            .map(|row| row.map(|(value,)| value))
     }
 }
 
@@ -483,17 +569,29 @@ fn numbered(text: &str) -> String {
 }
 
 #[cfg(feature = "postgres")]
-fn postgres_arguments<'q>(params: Vec<Box<dyn Param<'q> + 'q>>) -> Result<sqlx::postgres::PgArguments, sqlx::Error> {
-    params.into_iter().try_fold(Default::default(), |mut arguments, param| {
-        param.add_postgres(&mut arguments).map_err(sqlx::Error::Encode)?;
-        Ok(arguments)
-    })
+fn postgres_arguments<'q>(
+    params: Vec<Box<dyn Param<'q> + 'q>>,
+) -> Result<sqlx::postgres::PgArguments, sqlx::Error> {
+    params
+        .into_iter()
+        .try_fold(Default::default(), |mut arguments, param| {
+            param
+                .add_postgres(&mut arguments)
+                .map_err(sqlx::Error::Encode)?;
+            Ok(arguments)
+        })
 }
 
 #[cfg(feature = "sqlite")]
-fn sqlite_arguments<'q>(params: Vec<Box<dyn Param<'q> + 'q>>) -> Result<sqlx::sqlite::SqliteArguments<'q>, sqlx::Error> {
-    params.into_iter().try_fold(Default::default(), |mut arguments, param| {
-        param.add_sqlite(&mut arguments).map_err(sqlx::Error::Encode)?;
-        Ok(arguments)
-    })
+fn sqlite_arguments<'q>(
+    params: Vec<Box<dyn Param<'q> + 'q>>,
+) -> Result<sqlx::sqlite::SqliteArguments<'q>, sqlx::Error> {
+    params
+        .into_iter()
+        .try_fold(Default::default(), |mut arguments, param| {
+            param
+                .add_sqlite(&mut arguments)
+                .map_err(sqlx::Error::Encode)?;
+            Ok(arguments)
+        })
 }

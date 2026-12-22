@@ -6,18 +6,20 @@
 mod common;
 
 use axum::body::Body;
-use axum::http::{header, Request, Response, StatusCode};
+use axum::http::{Request, Response, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use megh::auth::http::{auth_router, MeghAuthState};
-use megh::auth::OAuthProviderConfig;
-use serde_json::{json, Value};
 use megh::Db;
+use megh::auth::OAuthProviderConfig;
+use megh::auth::http::{MeghAuthState, auth_router};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 use tower_sessions::{MemoryStore, SessionManagerLayer};
 
 async fn token() -> Json<Value> {
-    Json(json!({"access_token": "ann-token", "token_type": "bearer", "expires_in": 3600, "refresh_token": "rt"}))
+    Json(
+        json!({"access_token": "ann-token", "token_type": "bearer", "expires_in": 3600, "refresh_token": "rt"}),
+    )
 }
 
 async fn userinfo() -> Json<Value> {
@@ -25,7 +27,9 @@ async fn userinfo() -> Json<Value> {
 }
 
 async fn fixture(pool: Db) -> Router {
-    let routes = Router::new().route("/token", post(token)).route("/userinfo", get(userinfo));
+    let routes = Router::new()
+        .route("/token", post(token))
+        .route("/userinfo", get(userinfo));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
@@ -40,24 +44,53 @@ async fn fixture(pool: Db) -> Router {
         redirect_url: None,
         revoke_url: None,
     };
-    let state = MeghAuthState::new(pool).add_provider(provider).with_app_origin("http://api.test");
+    let state = MeghAuthState::new(pool)
+        .add_provider(provider)
+        .with_app_origin("http://api.test");
     auth_router(state).layer(SessionManagerLayer::new(MemoryStore::default()))
 }
 
 async fn get_page(app: &Router, uri: &str, cookie: &str) -> Response<Body> {
-    app.clone().oneshot(Request::get(uri).header(header::COOKIE, cookie).body(Body::empty()).unwrap()).await.unwrap()
+    app.clone()
+        .oneshot(
+            Request::get(uri)
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
 }
 
 fn session_of(response: &Response<Body>) -> String {
-    response.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string()
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
 }
 
 /// Signs Ann in through the provider, which stores her account `1`; returns her session cookie.
 async fn sign_in(app: &Router) -> String {
     let start = get_page(app, "/auth/stub", "").await;
-    let location = oauth2::url::Url::parse(start.headers()[header::LOCATION].to_str().unwrap()).unwrap();
-    let state = location.query_pairs().find(|(key, _)| key == "state").unwrap().1.to_string();
-    session_of(&get_page(app, &format!("/auth/stub/callback?code=abc&state={state}"), &session_of(&start)).await)
+    let location =
+        oauth2::url::Url::parse(start.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let state = location
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .to_string();
+    session_of(
+        &get_page(
+            app,
+            &format!("/auth/stub/callback?code=abc&state={state}"),
+            &session_of(&start),
+        )
+        .await,
+    )
 }
 
 async fn post_revoke(app: &Router, cookie: &str, body: Value) -> StatusCode {
@@ -78,7 +111,20 @@ async fn only_your_own_account_is_revoked(pool: Db) {
         .await
         .unwrap();
 
-    assert_eq!(post_revoke(&app, &cookie, json!({"account_id": "9"})).await, StatusCode::NOT_FOUND, "bob's account");
-    assert!(post_revoke(&app, &cookie, json!({"token": "bob-token"})).await.is_client_error(), "a raw token is not taken");
-    assert_ne!(post_revoke(&app, &cookie, json!({"account_id": "1"})).await, StatusCode::NOT_FOUND, "ann's own account goes on to the provider");
+    assert_eq!(
+        post_revoke(&app, &cookie, json!({"account_id": "9"})).await,
+        StatusCode::NOT_FOUND,
+        "bob's account"
+    );
+    assert!(
+        post_revoke(&app, &cookie, json!({"token": "bob-token"}))
+            .await
+            .is_client_error(),
+        "a raw token is not taken"
+    );
+    assert_ne!(
+        post_revoke(&app, &cookie, json!({"account_id": "1"})).await,
+        StatusCode::NOT_FOUND,
+        "ann's own account goes on to the provider"
+    );
 }

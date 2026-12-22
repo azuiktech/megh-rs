@@ -1,9 +1,9 @@
 //! Stock: how much of a product one tenant holds. Read only here; payments change it.
 
+use crate::{Db, Tx};
 use axum::extract::State;
 use axum::routing::get as get_route;
 use serde::{Deserialize, Serialize};
-use crate::{Db, Tx};
 use sqlx::types::Json;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -16,9 +16,7 @@ use crate::auth::rest::{ApiError, ApiResult, AppContext, Input, Key, ListRequest
 use crate::billing::value::Quantity;
 
 #[crate::entity(table = "stocks", keys = ["tenant_id", "id"], timestamps, soft_delete)]
-#[derive(
-    Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 pub struct Stock {
     /// The tenant holding it; the product may be another tenant's.
     pub tenant_id: Uuid,

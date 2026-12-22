@@ -16,9 +16,7 @@ use crate::auth::rest::{ApiResult, AppContext, Changes, Input, Key, ListRequest,
 use crate::billing::value::{Currency, Micros};
 
 #[crate::entity(table = "products", keys = ["tenant_id", "id"], timestamps, soft_delete)]
-#[derive(
-    Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 #[schema(example = json!({"sku": "WEL-60", "name": "Hair colour", "unit": "tube", "price": 12000000, "currency": "USD"}))]
 pub struct Product {
     /// The owner.
@@ -97,7 +95,10 @@ pub(crate) async fn list(
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Product)), (status = 404)),
 )]
-pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Product> {
+pub(crate) async fn get(
+    State(ctx): State<AppContext>,
+    Input(key): Input<Key>,
+) -> ApiResult<Product> {
     crud::get(&ctx.pool, &key).await
 }
 
@@ -109,10 +110,7 @@ pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -
     request_body = Product,
     responses((status = 200, body = inline(Product)), (status = 409, description = "The owner has a product with this SKU.")),
 )]
-async fn create(
-    State(ctx): State<AppContext>,
-    Input(data): Input<Product>,
-) -> ApiResult<Product> {
+async fn create(State(ctx): State<AppContext>, Input(data): Input<Product>) -> ApiResult<Product> {
     price::create(&ctx.pool, data).await
 }
 
@@ -124,10 +122,7 @@ async fn create(
     request_body = Product,
     responses((status = 200, body = inline(Product)), (status = 404)),
 )]
-async fn replace(
-    State(ctx): State<AppContext>,
-    Input(body): Input<Product>,
-) -> ApiResult<Product> {
+async fn replace(State(ctx): State<AppContext>, Input(body): Input<Product>) -> ApiResult<Product> {
     price::replace(&ctx.pool, body).await
 }
 

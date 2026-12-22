@@ -5,7 +5,16 @@ mod common;
 
 use megh::Db;
 
-const TABLES: [&str; 8] = ["users", "connected_accounts", "plans", "plan_prices", "add_ons", "plan_add_ons", "subscriptions", "subscription_items"];
+const TABLES: [&str; 8] = [
+    "users",
+    "connected_accounts",
+    "plans",
+    "plan_prices",
+    "add_ons",
+    "plan_add_ons",
+    "subscriptions",
+    "subscription_items",
+];
 
 async fn has_deleted_at(pool: &Db, table: &str) -> bool {
     Db::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = $1 AND column_name = 'deleted_at')")

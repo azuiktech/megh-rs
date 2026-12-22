@@ -2,12 +2,12 @@
 //! its places until it is cancelled; a hold owns a slot's places for a few minutes, so that the slot is not
 //! offered to anyone else while it is being booked. A hold is not an appointment: it has no client or payment.
 
+use crate::{Array, Db, Tx};
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, TimeDelta, Utc};
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
-use crate::{Array, Db, Tx};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -68,7 +68,10 @@ impl IntoResponse for Released {
 }
 
 pub fn routes() -> OpenApiRouter<AppContext> {
-    OpenApiRouter::new().routes(routes!(hold)).routes(routes!(release)).routes(routes!(purge))
+    OpenApiRouter::new()
+        .routes(routes!(hold))
+        .routes(routes!(release))
+        .routes(routes!(purge))
 }
 
 /// Hold a slot: checked like a booking, its places are kept from everyone else for 10 minutes.
@@ -80,12 +83,25 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     request_body = Reserve,
     responses((status = 200, body = Hold), (status = 400), (status = 409)),
 )]
-pub(crate) async fn hold(State(ctx): State<AppContext>, Input(request): Input<Reserve>) -> ApiResult<Hold> {
+pub(crate) async fn hold(
+    State(ctx): State<AppContext>,
+    Input(request): Input<Reserve>,
+) -> ApiResult<Hold> {
     let mut transaction = ctx.pool.begin().await?;
     lock(&mut transaction, request.tenant_id).await?;
     let places = fit_slot(&mut transaction, request.tenant_id, &request.parties, None).await?;
-    let hold = Hold { id: Uuid::now_v7(), expires_at: Utc::now() + HOLD_FOR };
-    take(&mut transaction, request.tenant_id, hold.id, &places, Some(hold.expires_at)).await?;
+    let hold = Hold {
+        id: Uuid::now_v7(),
+        expires_at: Utc::now() + HOLD_FOR,
+    };
+    take(
+        &mut transaction,
+        request.tenant_id,
+        hold.id,
+        &places,
+        Some(hold.expires_at),
+    )
+    .await?;
     transaction.commit().await?;
     Ok(hold)
 }
@@ -123,7 +139,9 @@ async fn purge(State(ctx): State<AppContext>, Input(request): Input<Purge>) -> A
         .bind(request.before)
         .execute(&ctx.pool)
         .await?;
-    Ok(Released { places: deleted.rows_affected() })
+    Ok(Released {
+        places: deleted.rows_affected(),
+    })
 }
 
 /// Bookings and holds of one tenant wait for each other until their transaction ends, so two cannot take one place.
@@ -144,8 +162,10 @@ pub(super) async fn take(
     places: &[Place],
     expires_at: Option<DateTime<Utc>>,
 ) -> ApiResult<()> {
-    let (participants, starts, ends, waitlist): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
-        places.iter().map(|(id, (start, end), waitlist)| (*id, *start, *end, *waitlist)).multiunzip();
+    let (participants, starts, ends, waitlist): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = places
+        .iter()
+        .map(|(id, (start, end), waitlist)| (*id, *start, *end, *waitlist))
+        .multiunzip();
     Db::query(
         "INSERT INTO reservations (tenant_id, id, owner_id, participant_id, during, waitlist, expires_at) \
          SELECT $1, uuidv7(), $2, participant, tstzrange(starts, ends), waitlist, $7 \
@@ -179,8 +199,16 @@ pub(super) async fn give_back(conn: &mut Tx, tenant_id: Uuid, owner: Uuid) -> Ap
 }
 
 /// Takes `places` out of the unexpired hold `hold`, one held row each; a conflict unless it holds them all.
-pub(super) async fn claim(conn: &mut Tx, tenant_id: Uuid, hold: Uuid, places: &[Place]) -> ApiResult<()> {
-    let (participants, starts, ends): (Vec<_>, Vec<_>, Vec<_>) = places.iter().map(|(id, (start, end), _)| (*id, *start, *end)).multiunzip();
+pub(super) async fn claim(
+    conn: &mut Tx,
+    tenant_id: Uuid,
+    hold: Uuid,
+    places: &[Place],
+) -> ApiResult<()> {
+    let (participants, starts, ends): (Vec<_>, Vec<_>, Vec<_>) = places
+        .iter()
+        .map(|(id, (start, end), _)| (*id, *start, *end))
+        .multiunzip();
     let claimed = Db::query(
         "WITH wanted AS (SELECT * FROM unnest($3::uuid[], $4::timestamptz[], $5::timestamptz[]) WITH ORDINALITY AS t(participant, starts, ends, n)), \
          held AS (SELECT DISTINCT ON (w.n) r.id FROM wanted w JOIN reservations r ON r.tenant_id = $1 AND r.owner_id = $2 \
@@ -205,5 +233,7 @@ pub(super) async fn claim(conn: &mut Tx, tenant_id: Uuid, hold: Uuid, places: &[
     .await?;
     (claimed.rows_affected() == places.len() as u64)
         .then_some(())
-        .ok_or_else(|| ApiError::Conflict("the reservation does not hold this time, or it expired".to_string()))
+        .ok_or_else(|| {
+            ApiError::Conflict("the reservation does not hold this time, or it expired".to_string())
+        })
 }

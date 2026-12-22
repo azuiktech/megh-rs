@@ -1,6 +1,5 @@
 //! Generic booking: values and entities for appointments across domains (docs/TPD-booking.md).
 
-pub mod value;
 pub mod appointment;
 pub mod availability;
 pub mod blockout;
@@ -13,6 +12,7 @@ pub mod resource;
 pub mod schedule;
 pub mod service;
 pub mod stock;
+pub mod value;
 
 pub use api::{openapi, rewrite_aip_136, router};
 
@@ -22,8 +22,8 @@ mod api {
     use utoipa::{Modify, OpenApi};
     use utoipa_axum::router::OpenApiRouter;
 
-    use crate::auth::rest::AppContext;
     use crate::auth::openapi::{Granted, SignedIn};
+    use crate::auth::rest::AppContext;
 
     #[derive(OpenApi)]
     #[openapi(
@@ -79,7 +79,9 @@ mod api {
     pub fn rewrite_aip_136(mut request: Request) -> Request {
         let original = request.uri().clone();
         if let Some(uri) = custom_method_uri(&original) {
-            request.extensions_mut().get_or_insert_with(|| OriginalUri(original));
+            request
+                .extensions_mut()
+                .get_or_insert_with(|| OriginalUri(original));
             *request.uri_mut() = uri;
         }
         request
@@ -90,7 +92,10 @@ mod api {
         let (resource, verb) = last.split_once(':')?;
         let collection = !resource.is_empty() && uuid::Uuid::try_parse(resource).is_err();
         (!collection).then_some(())?;
-        let query = uri.query().map(|query| format!("?{query}")).unwrap_or_default();
+        let query = uri
+            .query()
+            .map(|query| format!("?{query}"))
+            .unwrap_or_default();
         format!("{parent}/{resource}/:{verb}{query}").parse().ok()
     }
 }

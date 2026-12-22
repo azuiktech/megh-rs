@@ -7,10 +7,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::{Extension, Router};
+use megh::Db;
 use megh::auth::rest::AppContext;
 use megh::{Grant, authorizer};
 use serde_json::{Value, json};
-use megh::Db;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -85,9 +85,15 @@ async fn provider_with_contact_columns(pool: Db) {
         (json!(1), json!(0))
     );
 
-    let (_, hygienist) = call(&app, "POST", &collection, json!({
-        "first_name": "Grace", "last_name": "Hopper", "name": "Grace", "role": "hygienist"
-    })).await;
+    let (_, hygienist) = call(
+        &app,
+        "POST",
+        &collection,
+        json!({
+            "first_name": "Grace", "last_name": "Hopper", "name": "Grace", "role": "hygienist"
+        }),
+    )
+    .await;
     assert_eq!(
         hygienist["email"],
         Value::Null,

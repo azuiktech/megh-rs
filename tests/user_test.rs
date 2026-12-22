@@ -49,6 +49,19 @@ async fn find_by_account_returns_the_user(pool: Db) {
     let users = UserRepo::new(&pool);
     let created = users.upsert(&login("google", "g-1")).await.unwrap();
 
-    assert_eq!(users.find_by_account("google", "g-1").await.unwrap().map(|u| u.id), Some(created.id));
-    assert!(users.find_by_account("github", "g-1").await.unwrap().is_none());
+    assert_eq!(
+        users
+            .find_by_account("google", "g-1")
+            .await
+            .unwrap()
+            .map(|u| u.id),
+        Some(created.id)
+    );
+    assert!(
+        users
+            .find_by_account("github", "g-1")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

@@ -56,8 +56,14 @@ pub fn router() -> OpenApiRouter<AppContext> {
     let mut router = OpenApiRouter::with_openapi(Permits::openapi())
         .routes(routes!(list))
         .routes(routes!(put, delete))
-        .route("/tenants/{tenant_id}/members/{id}/{verb}", post(permit_member))
-        .route("/tenants/{tenant_id}/clients/{id}/{verb}", post(permit_client));
+        .route(
+            "/tenants/{tenant_id}/members/{id}/{verb}",
+            post(permit_member),
+        )
+        .route(
+            "/tenants/{tenant_id}/clients/{id}/{verb}",
+            post(permit_client),
+        );
     Granted.modify(router.get_openapi_mut());
     router
 }
@@ -93,7 +99,9 @@ type Result<T> = std::result::Result<T, Refusal>;
 
 fn covering(held: &[Grant], given: &[String]) -> Result<()> {
     let given: Vec<Grant> = given.iter().map(Grant::new).collect();
-    Grant::covered(held, &given).then_some(()).ok_or(Refusal::Forbidden)
+    Grant::covered(held, &given)
+        .then_some(())
+        .ok_or(Refusal::Forbidden)
 }
 
 #[utoipa::path(
@@ -103,7 +111,10 @@ fn covering(held: &[Grant], given: &[String]) -> Result<()> {
     params(("tenant_id" = Uuid, Path)),
     responses((status = 200, body = Vec<Role>)),
 )]
-async fn list(State(ctx): State<AppContext>, Input(key): Input<TenantKey>) -> Result<Json<Vec<Role>>> {
+async fn list(
+    State(ctx): State<AppContext>,
+    Input(key): Input<TenantKey>,
+) -> Result<Json<Vec<Role>>> {
     Ok(Json(Tenants::new(ctx.pool).roles(key.tenant_id).await?))
 }
 
@@ -116,7 +127,11 @@ async fn list(State(ctx): State<AppContext>, Input(key): Input<TenantKey>) -> Re
     request_body = Role,
     responses((status = 200, body = Role), (status = 403)),
 )]
-async fn put(State(ctx): State<AppContext>, Extension(held): Extension<Vec<Grant>>, Input(role): Input<Role>) -> Result<Json<Role>> {
+async fn put(
+    State(ctx): State<AppContext>,
+    Extension(held): Extension<Vec<Grant>>,
+    Input(role): Input<Role>,
+) -> Result<Json<Role>> {
     covering(&held, &role.grants)?;
     Ok(Json(Tenants::new(ctx.pool).put_role(role).await?))
 }
@@ -129,7 +144,9 @@ async fn put(State(ctx): State<AppContext>, Extension(held): Extension<Vec<Grant
     responses((status = 200)),
 )]
 async fn delete(State(ctx): State<AppContext>, Input(key): Input<RoleKey>) -> Result<()> {
-    Ok(Tenants::new(ctx.pool).delete_role(key.tenant_id, &key.name).await?)
+    Ok(Tenants::new(ctx.pool)
+        .delete_role(key.tenant_id, &key.name)
+        .await?)
 }
 
 /// Give a member a role and grants of its own; the role's grants and its own must be covered by the caller's.
@@ -148,7 +165,9 @@ async fn permit_member(
 ) -> Result<()> {
     let tenants = Tenants::new(ctx.pool);
     covered_permit(&tenants, &held, &permitted).await?;
-    let found = tenants.permit_member(permitted.tenant_id, permitted.id, &permitted.permit).await?;
+    let found = tenants
+        .permit_member(permitted.tenant_id, permitted.id, &permitted.permit)
+        .await?;
     Ok(found.then_some(()).ok_or(ApiError::NotFound)?)
 }
 
@@ -168,12 +187,16 @@ async fn permit_client(
 ) -> Result<()> {
     let tenants = Tenants::new(ctx.pool);
     covered_permit(&tenants, &held, &permitted).await?;
-    let found = tenants.permit_client(permitted.tenant_id, permitted.id, &permitted.permit).await?;
+    let found = tenants
+        .permit_client(permitted.tenant_id, permitted.id, &permitted.permit)
+        .await?;
     Ok(found.then_some(()).ok_or(ApiError::NotFound)?)
 }
 
 async fn covered_permit(tenants: &Tenants, held: &[Grant], permitted: &Permitted) -> Result<()> {
     let permit = &permitted.permit;
-    let given = tenants.grants(permitted.tenant_id, Some(&permit.role), &permit.grants).await?;
+    let given = tenants
+        .grants(permitted.tenant_id, Some(&permit.role), &permit.grants)
+        .await?;
     covering(held, &given)
 }

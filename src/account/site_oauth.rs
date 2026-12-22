@@ -2,11 +2,11 @@
 //! (RFC 9728, 8414), megh registers as a client (RFC 7591) and signs in with PKCE. The credentials a connection keeps
 //! are rmcp's, which it refreshes.
 
-use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore, InMemoryCredentialStore,
-    OAuthClientConfig, StateStore, StoredCredentials,
-};
 use crate::Db;
+use rmcp::transport::auth::{
+    AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
+    InMemoryCredentialStore, OAuthClientConfig, StateStore, StoredCredentials,
+};
 use uuid::Uuid;
 
 use super::connections::ConnectionError;
@@ -20,24 +20,54 @@ pub struct Started {
 
 /// Finds the authorization server of the site at `url`, registers with it for `redirect_uri` and builds the sign-in
 /// URL; the PKCE state is kept in `states`.
-pub async fn start(url: &str, redirect_uri: &str, states: impl StateStore + 'static) -> Result<Started, ConnectionError> {
+pub async fn start(
+    url: &str,
+    redirect_uri: &str,
+    states: impl StateStore + 'static,
+) -> Result<Started, ConnectionError> {
     let mut manager = discovered(url).await?;
     manager.set_state_store(states);
-    let request = AuthorizationRequest::new(redirect_uri).with_client_name("megh").with_application_type("web");
-    let session = AuthorizationSession::new(manager, request).await.map_err(|(_, error)| failed(error))?;
-    let (client_id, _) = session.auth_manager.get_credentials().await.map_err(failed)?;
-    Ok(Started { authorize_url: session.auth_url, client_id })
+    let request = AuthorizationRequest::new(redirect_uri)
+        .with_client_name("megh")
+        .with_application_type("web");
+    let session = AuthorizationSession::new(manager, request)
+        .await
+        .map_err(|(_, error)| failed(error))?;
+    let (client_id, _) = session
+        .auth_manager
+        .get_credentials()
+        .await
+        .map_err(failed)?;
+    Ok(Started {
+        authorize_url: session.auth_url,
+        client_id,
+    })
 }
 
 /// Exchanges the callback's `code` for the site's credentials, checking `csrf` against `states`.
-pub async fn finish(url: &str, client_id: &str, redirect_uri: &str, (code, csrf): (&str, &str), states: impl StateStore + 'static) -> Result<StoredCredentials, ConnectionError> {
+pub async fn finish(
+    url: &str,
+    client_id: &str,
+    redirect_uri: &str,
+    (code, csrf): (&str, &str),
+    states: impl StateStore + 'static,
+) -> Result<StoredCredentials, ConnectionError> {
     let mut manager = discovered(url).await?;
-    manager.configure_client(OAuthClientConfig::new(client_id, redirect_uri)).map_err(failed)?;
+    manager
+        .configure_client(OAuthClientConfig::new(client_id, redirect_uri))
+        .map_err(failed)?;
     manager.set_state_store(states);
     let credentials = InMemoryCredentialStore::new();
     manager.set_credential_store(credentials.clone());
-    manager.exchange_code_for_token(code, csrf).await.map_err(failed)?;
-    credentials.load().await.map_err(failed)?.ok_or(ConnectionError::OAuth("the site gave no token".into()))
+    manager
+        .exchange_code_for_token(code, csrf)
+        .await
+        .map_err(failed)?;
+    credentials
+        .load()
+        .await
+        .map_err(failed)?
+        .ok_or(ConnectionError::OAuth("the site gave no token".into()))
 }
 
 /// The access token of the site connection in `store`, refreshed at the site when it expires; its credentials are saved.
@@ -51,7 +81,12 @@ pub async fn access_token(url: &str, store: StoredGrant) -> Result<String, Conne
 async fn discovered(url: &str) -> Result<AuthorizationManager, ConnectionError> {
     let mut manager = AuthorizationManager::new(url).await.map_err(failed)?;
     let no_oauth = ConnectionError::Invalid("this site does not offer OAuth");
-    let resolution = manager.resolve_metadata().await.ok().filter(|resolution| resolution.source.is_discovered()).ok_or(no_oauth)?;
+    let resolution = manager
+        .resolve_metadata()
+        .await
+        .ok()
+        .filter(|resolution| resolution.source.is_discovered())
+        .ok_or(no_oauth)?;
     manager.set_metadata(resolution.metadata);
     Ok(manager)
 }
@@ -71,14 +106,18 @@ pub struct StoredGrant {
 impl StoredGrant {
     fn seal(&self, plaintext: &str) -> Result<String, AuthError> {
         match &self.encryptor {
-            Some(encryptor) => encryptor.encrypt(plaintext).map_err(|_| store_error("encryption failed")),
+            Some(encryptor) => encryptor
+                .encrypt(plaintext)
+                .map_err(|_| store_error("encryption failed")),
             None => Ok(plaintext.to_string()),
         }
     }
 
     fn open(&self, stored: &str) -> Result<String, AuthError> {
         match &self.encryptor {
-            Some(encryptor) => encryptor.decrypt(stored).map_err(|_| store_error("decryption failed")),
+            Some(encryptor) => encryptor
+                .decrypt(stored)
+                .map_err(|_| store_error("decryption failed")),
             None => Ok(stored.to_string()),
         }
     }
@@ -91,18 +130,28 @@ fn store_error(reason: impl Into<String>) -> AuthError {
 #[async_trait::async_trait]
 impl CredentialStore for StoredGrant {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let stored: Option<Option<String>> = Db::query_scalar("SELECT oauth FROM connected_accounts WHERE id = $1")
-            .bind(self.id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| store_error(error.to_string()))?;
-        let credentials = stored.flatten().map(|sealed| self.open(&sealed)).transpose()?;
-        credentials.map(|json| serde_json::from_str(&json).map_err(|error| store_error(error.to_string()))).transpose()
+        let stored: Option<Option<String>> =
+            Db::query_scalar("SELECT oauth FROM connected_accounts WHERE id = $1")
+                .bind(self.id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| store_error(error.to_string()))?;
+        let credentials = stored
+            .flatten()
+            .map(|sealed| self.open(&sealed))
+            .transpose()?;
+        credentials
+            .map(|json| serde_json::from_str(&json).map_err(|error| store_error(error.to_string())))
+            .transpose()
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
-        let json = serde_json::to_string(&credentials).map_err(|error| store_error(error.to_string()))?;
-        let access = credentials.token_response.as_ref().map(|token| oauth2::TokenResponse::access_token(token).secret().clone());
+        let json =
+            serde_json::to_string(&credentials).map_err(|error| store_error(error.to_string()))?;
+        let access = credentials
+            .token_response
+            .as_ref()
+            .map(|token| oauth2::TokenResponse::access_token(token).secret().clone());
         let access = access.map(|token| self.seal(&token)).transpose()?;
         Db::query("UPDATE connected_accounts SET oauth = $2, access_token = COALESCE($3, access_token), updated_at = NOW() WHERE id = $1").sqlite("UPDATE connected_accounts SET oauth = $2, access_token = COALESCE($3, access_token), updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00') WHERE id = $1")
             .bind(self.id)

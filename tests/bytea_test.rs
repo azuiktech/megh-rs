@@ -3,10 +3,10 @@
 #[macro_use]
 mod common;
 
+use megh::Db;
 use megh::auth::crud;
 use megh::entity;
 use serde::{Deserialize, Serialize};
-use megh::Db;
 use uuid::Uuid;
 use validator::Validate;
 
@@ -28,7 +28,10 @@ async fn table(pool: &Db) {
 }
 
 fn file(content: &[u8]) -> File {
-    serde_json::from_value(serde_json::json!({"id": Uuid::nil(), "name": "po.pdf", "content": content})).unwrap()
+    serde_json::from_value(
+        serde_json::json!({"id": Uuid::nil(), "name": "po.pdf", "content": content}),
+    )
+    .unwrap()
 }
 
 dual!(created_and_replaced_bytes_are_the_columns_bytes);
@@ -36,10 +39,28 @@ async fn created_and_replaced_bytes_are_the_columns_bytes(pool: Db) {
     table(&pool).await;
 
     let created = crud::create(&pool, file(PDF), None).await.unwrap();
-    let column: Vec<u8> = Db::query_scalar("SELECT content FROM files").fetch_one(&pool).await.unwrap();
+    let column: Vec<u8> = Db::query_scalar("SELECT content FROM files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!((column.as_slice(), created.content.as_slice()), (PDF, PDF));
 
-    let replaced = crud::replace(&pool, File { content: b"\x01\x02".to_vec(), ..created }, None).await.unwrap();
-    let column: Vec<u8> = Db::query_scalar("SELECT content FROM files").fetch_one(&pool).await.unwrap();
-    assert_eq!((column.as_slice(), replaced.content.as_slice()), (&b"\x01\x02"[..], &b"\x01\x02"[..]));
+    let replaced = crud::replace(
+        &pool,
+        File {
+            content: b"\x01\x02".to_vec(),
+            ..created
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let column: Vec<u8> = Db::query_scalar("SELECT content FROM files")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        (column.as_slice(), replaced.content.as_slice()),
+        (&b"\x01\x02"[..], &b"\x01\x02"[..])
+    );
 }

@@ -1,8 +1,8 @@
 //! Event data models and subscription payloads.
 
+use super::topic::Topic;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use super::topic::Topic;
 
 /// Identifies where an event originated during transmission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -6,9 +6,9 @@ use std::pin::Pin;
 
 use chrono::{DateTime, Utc};
 
+use crate::Db;
 use crate::auth::db::Tx;
 use crate::auth::entity::Array;
-use crate::Db;
 
 /// A foreign key declared `ON DELETE CASCADE`: `child(child_columns)` references `parent(parent_columns)`.
 #[derive(Clone, sqlx::FromRow)]
@@ -54,13 +54,19 @@ const SQLITE_STAMPED: &str = "
 fn reachable(root: &str, keys: Vec<Cascade>) -> Vec<Cascade> {
     let start = (vec![], BTreeSet::from([root.to_string()]), keys);
     let (taken, _, _) = std::iter::successors(Some(start), |(taken, tables, rest)| {
-        rest.iter().position(|key| tables.contains(&key.parent)).map(|next| {
-            let (mut taken, mut tables, mut rest): (Vec<Cascade>, BTreeSet<String>, Vec<Cascade>) = (taken.clone(), tables.clone(), rest.clone());
-            let key = rest.remove(next);
-            tables.insert(key.child.clone());
-            taken.push(key);
-            (taken, tables, rest)
-        })
+        rest.iter()
+            .position(|key| tables.contains(&key.parent))
+            .map(|next| {
+                let (mut taken, mut tables, mut rest): (
+                    Vec<Cascade>,
+                    BTreeSet<String>,
+                    Vec<Cascade>,
+                ) = (taken.clone(), tables.clone(), rest.clone());
+                let key = rest.remove(next);
+                tables.insert(key.child.clone());
+                taken.push(key);
+                (taken, tables, rest)
+            })
     })
     .last()
     .expect("the start is a step");
@@ -68,9 +74,15 @@ fn reachable(root: &str, keys: Vec<Cascade>) -> Vec<Cascade> {
 }
 
 async fn require_timestamps(tx: &mut Tx, keys: &[Cascade]) -> Result<(), sqlx::Error> {
-    let ready: Vec<String> = Db::query_scalar(SQLITE_STAMPED).postgres(POSTGRES_STAMPED).fetch_all(&mut *tx).await?;
+    let ready: Vec<String> = Db::query_scalar(SQLITE_STAMPED)
+        .postgres(POSTGRES_STAMPED)
+        .fetch_all(&mut *tx)
+        .await?;
     match keys.iter().find(|key| !ready.contains(&key.child)) {
-        Some(key) => Err(sqlx::Error::Protocol(format!("soft delete: table `{}` is deleted along with `{}` but has no `deleted_at` and `updated_at`", key.child, key.parent))),
+        Some(key) => Err(sqlx::Error::Protocol(format!(
+            "soft delete: table `{}` is deleted along with `{}` but has no `deleted_at` and `updated_at`",
+            key.child, key.parent
+        ))),
         None => Ok(()),
     }
 }
@@ -84,7 +96,13 @@ async fn mark_children(tx: &mut Tx, key: &Cascade, now: DateTime<Utc>) -> Result
         child_columns = key.child_columns.join(", "),
         parent_columns = key.parent_columns.join(", "),
     );
-    Db::query(sql).bind(now).bind(now).bind(now).execute(&mut *tx).await.map(|done| done.rows_affected())
+    Db::query(sql)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map(|done| done.rows_affected())
 }
 
 type Marking<'a, T> = Pin<Box<dyn Future<Output = Result<T, sqlx::Error>> + Send + 'a>>;
@@ -94,7 +112,9 @@ fn mark_each<'a>(tx: &'a mut Tx, keys: &'a [Cascade], now: DateTime<Utc>) -> Mar
     Box::pin(async move {
         match keys.split_first() {
             None => Ok(0),
-            Some((key, rest)) => Ok(mark_children(&mut *tx, key, now).await? + mark_each(tx, rest, now).await?),
+            Some((key, rest)) => {
+                Ok(mark_children(&mut *tx, key, now).await? + mark_each(tx, rest, now).await?)
+            }
         }
     })
 }
@@ -110,8 +130,15 @@ fn mark_all<'a>(tx: &'a mut Tx, keys: &'a [Cascade], now: DateTime<Utc>) -> Mark
 }
 
 /// Marks everything below the rows of `root` that were just marked at `now`, until nothing more changes.
-pub(crate) async fn cascade(tx: &mut Tx, root: &str, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
-    let keys: Vec<Cascade> = Db::query_as(SQLITE_KEYS).postgres(POSTGRES_KEYS).fetch_all(&mut *tx).await?;
+pub(crate) async fn cascade(
+    tx: &mut Tx,
+    root: &str,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let keys: Vec<Cascade> = Db::query_as(SQLITE_KEYS)
+        .postgres(POSTGRES_KEYS)
+        .fetch_all(&mut *tx)
+        .await?;
     let keys = reachable(root, keys);
     require_timestamps(&mut *tx, &keys).await?;
     mark_all(tx, &keys, now).await

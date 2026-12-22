@@ -31,7 +31,9 @@ async fn main() -> Fallible<()> {
     let browser = match salon.known(email).await? {
         Some(client) => salon.identified(browser, client).await?,
         None => {
-            salon.api("PATCH", &format!("clients/{guest}"), details).await?;
+            salon
+                .api("PATCH", &format!("clients/{guest}"), details)
+                .await?;
             browser
         }
     };
@@ -39,7 +41,14 @@ async fn main() -> Fallible<()> {
     let client = browser.client;
     let booked = salon.book(&mut browser, client, &choice).await?;
 
-    println!("guest {guest} is now client {client}; booked {} for that client", booked["id"]);
-    println!("messages: the client has {}, the guest {}", salon.messages_of(client).await?, salon.messages_of(guest).await?);
+    println!(
+        "guest {guest} is now client {client}; booked {} for that client",
+        booked["id"]
+    );
+    println!(
+        "messages: the client has {}, the guest {}",
+        salon.messages_of(client).await?,
+        salon.messages_of(guest).await?
+    );
     Ok(())
 }

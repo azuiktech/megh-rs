@@ -1,9 +1,9 @@
 //! Tenant membership and PBAC grant evaluation.
 
+use crate::auth::Grant;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use crate::auth::Grant;
 
 /// Tenant member stored in table `tenant_members`.
 /// `grants` is a JSON array of strings in a text column; NULL, `[]` and `null` all mean no grants.
@@ -21,22 +21,22 @@ pub struct Member {
 /// Read on each driver: `grants` is the text of a JSON array.
 macro_rules! member_row {
     ($row:ty) => {
-impl<'r> sqlx::FromRow<'r, $row> for Member {
-    fn from_row(row: &'r $row) -> Result<Self, sqlx::Error> {
-        use sqlx::Row;
-        let grants: Option<String> = row.try_get("grants")?;
-        let grants = grants.as_deref().map(super::roles::parsed).transpose()?;
-        Ok(Self {
-            id: row.try_get("id")?,
-            tenant_id: row.try_get("tenant_id")?,
-            user_id: row.try_get("user_id")?,
-            role: row.try_get("role")?,
-            grants: grants.unwrap_or_default(),
-            joined_at: row.try_get("joined_at")?,
-            invited_by: row.try_get("invited_by")?,
-        })
-    }
-}
+        impl<'r> sqlx::FromRow<'r, $row> for Member {
+            fn from_row(row: &'r $row) -> Result<Self, sqlx::Error> {
+                use sqlx::Row;
+                let grants: Option<String> = row.try_get("grants")?;
+                let grants = grants.as_deref().map(super::roles::parsed).transpose()?;
+                Ok(Self {
+                    id: row.try_get("id")?,
+                    tenant_id: row.try_get("tenant_id")?,
+                    user_id: row.try_get("user_id")?,
+                    role: row.try_get("role")?,
+                    grants: grants.unwrap_or_default(),
+                    joined_at: row.try_get("joined_at")?,
+                    invited_by: row.try_get("invited_by")?,
+                })
+            }
+        }
     };
 }
 
@@ -68,10 +68,7 @@ mod tests {
             role: None,
             joined_at: Utc::now(),
             invited_by: None,
-            grants: vec![
-                "profile:read".to_string(),
-                "course:*".to_string(),
-            ],
+            grants: vec!["profile:read".to_string(), "course:*".to_string()],
         };
 
         assert!(member.has_grant(&Grant::new("profile:read")));

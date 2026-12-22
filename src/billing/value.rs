@@ -9,8 +9,22 @@ use serde::{Deserialize, Serialize};
 /// (`money::from_micros` gives the `Money`).
 #[nutype(
     default = 0,
-    derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, From, Into, Serialize, Deserialize),
-    derive_unchecked(sqlx::Type, utoipa::ToSchema),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Default,
+        From,
+        Into,
+        Serialize,
+        Deserialize
+    ),
+    derive_unchecked(sqlx::Type, utoipa::ToSchema)
 )]
 #[sqlx(transparent)]
 pub struct Micros(i64);
@@ -45,8 +59,7 @@ pub struct Quantity(Decimal);
 pub struct Percent(Decimal);
 
 /// How money moved: HubSpot's `hs_payment_method_type`, with its bank rails grouped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[derive(sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -58,25 +71,30 @@ pub enum PaymentMethod {
     Other,
 }
 
+crate::sqlx_type!(
+    Quantity,
+    match driver {
+        Postgres => (
+            |value: &Quantity| -> Decimal { value.into_inner() },
+            |stored: Decimal| Ok(Quantity::try_new(stored)?),
+        ),
+        _ => (
+            |value: &Quantity| -> String { value.into_inner().to_string() },
+            |stored: String| Ok(Quantity::try_new(stored.parse::<Decimal>()?)?),
+        ),
+    }
+);
 
-crate::sqlx_type!(Quantity, match driver {
-    Postgres => (
-        |value: &Quantity| -> Decimal { value.into_inner() },
-        |stored: Decimal| Ok(Quantity::try_new(stored)?),
-    ),
-    _ => (
-        |value: &Quantity| -> String { value.into_inner().to_string() },
-        |stored: String| Ok(Quantity::try_new(stored.parse::<Decimal>()?)?),
-    ),
-});
-
-crate::sqlx_type!(Percent, match driver {
-    Postgres => (
-        |value: &Percent| -> Decimal { value.into_inner() },
-        |stored: Decimal| Ok(Percent::try_new(stored)?),
-    ),
-    _ => (
-        |value: &Percent| -> String { value.into_inner().to_string() },
-        |stored: String| Ok(Percent::try_new(stored.parse::<Decimal>()?)?),
-    ),
-});
+crate::sqlx_type!(
+    Percent,
+    match driver {
+        Postgres => (
+            |value: &Percent| -> Decimal { value.into_inner() },
+            |stored: Decimal| Ok(Percent::try_new(stored)?),
+        ),
+        _ => (
+            |value: &Percent| -> String { value.into_inner().to_string() },
+            |stored: String| Ok(Percent::try_new(stored.parse::<Decimal>()?)?),
+        ),
+    }
+);

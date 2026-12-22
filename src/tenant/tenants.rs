@@ -25,7 +25,10 @@ pub struct Tenants {
 
 impl Tenants {
     pub fn new(pool: Db) -> Self {
-        Self { pool, lifecycle: None }
+        Self {
+            pool,
+            lifecycle: None,
+        }
     }
 
     /// Runs `lifecycle` after each change these tenants commit.
@@ -45,12 +48,14 @@ impl Tenants {
     /// function runs on the tenant created and on the member added.
     pub async fn create(&self, name: &str, owner: Uuid) -> Result<Tenant, TenantError> {
         let mut transaction = self.pool.begin().await?;
-        let tenant: Tenant = Db::query_as("INSERT INTO tenants (id, name, created_by) VALUES ($1, $2, $3) RETURNING *")
-            .bind(Uuid::now_v7())
-            .bind(name)
-            .bind(owner)
-            .fetch_one(&mut transaction)
-            .await?;
+        let tenant: Tenant = Db::query_as(
+            "INSERT INTO tenants (id, name, created_by) VALUES ($1, $2, $3) RETURNING *",
+        )
+        .bind(Uuid::now_v7())
+        .bind(name)
+        .bind(owner)
+        .fetch_one(&mut transaction)
+        .await?;
         let member: Member = Db::query_as("INSERT INTO tenant_members (id, tenant_id, user_id, grants) VALUES ($1, $2, $3, '[\"*\"]') RETURNING *")
             .bind(Uuid::now_v7())
             .bind(tenant.id)
@@ -58,8 +63,16 @@ impl Tenants {
             .fetch_one(&mut transaction)
             .await?;
         transaction.commit().await?;
-        notify(self.lifecycle, &self.pool, Change::TenantCreated(tenant.clone())).await.map_err(TenantError::Lifecycle)?;
-        notify(self.lifecycle, &self.pool, Change::MemberAdded(member)).await.map_err(TenantError::Lifecycle)?;
+        notify(
+            self.lifecycle,
+            &self.pool,
+            Change::TenantCreated(tenant.clone()),
+        )
+        .await
+        .map_err(TenantError::Lifecycle)?;
+        notify(self.lifecycle, &self.pool, Change::MemberAdded(member))
+            .await
+            .map_err(TenantError::Lifecycle)?;
         Ok(tenant)
     }
 }

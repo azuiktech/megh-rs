@@ -1,8 +1,8 @@
 //! Trade line: one product or service billed. Changed only while its trade is a draft.
 
+use crate::Tx;
 use axum::extract::State;
 use serde::{Deserialize, Serialize};
-use crate::Tx;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::Array;
 use validator::{Validate, ValidationError};
 
-use super::draft::{ensure_draft, ensure_line_draft, refuse_changes, Line, Lock};
+use super::draft::{Line, Lock, ensure_draft, ensure_line_draft, refuse_changes};
 use super::history;
 use super::trade::Trade;
 use super::value::{Micros, Percent, Quantity};
@@ -63,7 +63,9 @@ fn names_one_target(line: &TradeLine) -> Result<(), ValidationError> {
 /// The line's trade must be a trade of the tenant (a bad request if not) and still a draft (a conflict if not).
 async fn in_draft_trade(connection: &mut Tx, line: &TradeLine) -> ApiResult<()> {
     match ensure_draft::<Trade>(connection, line.tenant_id, line.trade_id, Lock::Share).await {
-        Err(ApiError::NotFound) => Err(ApiError::BadRequest("trade_id is not a trade of the tenant".into())),
+        Err(ApiError::NotFound) => Err(ApiError::BadRequest(
+            "trade_id is not a trade of the tenant".into(),
+        )),
         other => other,
     }
 }
@@ -86,7 +88,10 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<TradeLine>))),
 )]
-pub(crate) async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<TradeLine>> {
+pub(crate) async fn list(
+    State(ctx): State<AppContext>,
+    Input(request): Input<ListRequest>,
+) -> ApiResult<Page<TradeLine>> {
     crud::list(&ctx.pool, &request).await
 }
 
@@ -109,7 +114,10 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = TradeLine,
     responses((status = 200, body = inline(TradeLine)), (status = 400), (status = 409)),
 )]
-pub(crate) async fn create(State(ctx): State<AppContext>, Input(data): Input<TradeLine>) -> ApiResult<TradeLine> {
+pub(crate) async fn create(
+    State(ctx): State<AppContext>,
+    Input(data): Input<TradeLine>,
+) -> ApiResult<TradeLine> {
     let mut transaction = ctx.pool.begin().await?;
     in_draft_trade(&mut transaction, &data).await?;
     let created = crud::create(&mut transaction, data, None).await?;
@@ -126,10 +134,20 @@ pub(crate) async fn create(State(ctx): State<AppContext>, Input(data): Input<Tra
     request_body = TradeLine,
     responses((status = 200, body = inline(TradeLine)), (status = 400), (status = 404), (status = 409)),
 )]
-async fn replace(State(ctx): State<AppContext>, Input(body): Input<TradeLine>) -> ApiResult<TradeLine> {
+async fn replace(
+    State(ctx): State<AppContext>,
+    Input(body): Input<TradeLine>,
+) -> ApiResult<TradeLine> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<TradeLine>(&mut transaction, body.tenant_id, body.id).await?;
-    let current = crud::get::<TradeLine>(&mut transaction, &Key { tenant_id: body.tenant_id, id: body.id }).await?;
+    let current = crud::get::<TradeLine>(
+        &mut transaction,
+        &Key {
+            tenant_id: body.tenant_id,
+            id: body.id,
+        },
+    )
+    .await?;
     (current.trade_id == body.trade_id)
         .then_some(())
         .ok_or_else(|| ApiError::BadRequest("trade_id cannot be changed".into()))?;
@@ -148,7 +166,10 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<TradeLine>) -
     request_body = Object,
     responses((status = 200, body = inline(TradeLine)), (status = 400), (status = 404), (status = 409)),
 )]
-pub(crate) async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<TradeLine> {
+pub(crate) async fn patch(
+    State(ctx): State<AppContext>,
+    Input(body): Input<Changes>,
+) -> ApiResult<TradeLine> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<TradeLine>(&mut transaction, body.key.tenant_id, body.key.id).await?;
     refuse_changes(&body, &["trade_id"])?;
@@ -165,7 +186,10 @@ pub(crate) async fn patch(State(ctx): State<AppContext>, Input(body): Input<Chan
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(TradeLine)), (status = 404), (status = 409)),
 )]
-pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<TradeLine> {
+pub(crate) async fn delete(
+    State(ctx): State<AppContext>,
+    Input(key): Input<Key>,
+) -> ApiResult<TradeLine> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_line_draft::<TradeLine>(&mut transaction, key.tenant_id, key.id).await?;
     let deleted = crud::delete(&mut transaction, &key, None).await?;
@@ -173,4 +197,3 @@ pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>
     transaction.commit().await?;
     Ok(deleted)
 }
-

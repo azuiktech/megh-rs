@@ -6,31 +6,31 @@ use std::sync::Arc;
 
 pub use axum::extract::FromRef;
 use axum::{
+    Json, Router,
     extract::{FromRequestParts, Path, Query, State},
-    http::{request::Parts, StatusCode},
+    http::{StatusCode, request::Parts},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
-    Json, Router,
 };
-use axum_extra::extract::cookie::{Cookie, CookieJar};
-use axum_extra::extract::Query as ListQuery;
-use axum_extra::headers::{authorization::Basic, Authorization};
 use axum_extra::TypedHeader;
+use axum_extra::extract::Query as ListQuery;
+use axum_extra::extract::cookie::{Cookie, CookieJar};
+use axum_extra::headers::{Authorization, authorization::Basic};
 use oauth2::{AccessToken, AuthorizationCode, TokenResponse};
 use serde::{Deserialize, Serialize};
 use tower_http::csrf::CsrfLayer;
 use tower_sessions::Session;
 use uuid::Uuid;
 
+use crate::Db;
 use crate::account::{ConnectedAccount, ConnectedAccountRepo, Encryptor, OAuth2Tokens};
 use crate::auth::oauth::{
-    fetch_user_info, oauth_http_client, BasicTokenResponse, CsrfToken, OAuthProviderConfig, OAuthUserInfo, PkceCodeChallenge,
-    PkceCodeVerifier, ProviderClient, RedirectUrl, Scope,
+    BasicTokenResponse, CsrfToken, OAuthProviderConfig, OAuthUserInfo, PkceCodeChallenge,
+    PkceCodeVerifier, ProviderClient, RedirectUrl, Scope, fetch_user_info, oauth_http_client,
 };
 use crate::auth::token::JWT_COOKIE;
 use crate::auth::user::{PasswordError, UpsertUserInput, User, UserRepo};
 use crate::tenant::Tenants;
-use crate::Db;
 
 /// Shared state required by the Megh authentication HTTP router.
 #[derive(Clone)]
@@ -92,12 +92,18 @@ impl MeghAuthState {
     }
 
     fn provider(&self, id: &str) -> Result<&OAuthProviderConfig, AuthError> {
-        self.providers.get(id).ok_or(AuthError(StatusCode::NOT_FOUND, "provider not configured"))
+        self.providers
+            .get(id)
+            .ok_or(AuthError(StatusCode::NOT_FOUND, "provider not configured"))
     }
 
     /// The `oauth2` client of `provider`; its callback is `/auth/{provider}/token` on the API origin unless configured.
     fn client(&self, provider: &OAuthProviderConfig) -> Result<ProviderClient, AuthError> {
-        let default = format!("{}/auth/{}/token", self.app_origin.trim_end_matches('/'), provider.provider_id);
+        let default = format!(
+            "{}/auth/{}/token",
+            self.app_origin.trim_end_matches('/'),
+            provider.provider_id
+        );
         let redirect = RedirectUrl::new(provider.redirect_url.clone().unwrap_or(default))?;
         Ok(provider.build_client(Some(redirect))?)
     }
@@ -112,16 +118,26 @@ impl MeghAuthState {
 
     /// Whether `page` is on the web or API origin, the only places a flow may send the browser back to.
     fn is_own_page(&self, page: &str) -> bool {
-        let Ok(page) = oauth2::url::Url::parse(page) else { return false };
+        let Ok(page) = oauth2::url::Url::parse(page) else {
+            return false;
+        };
         let origin = page.origin().ascii_serialization();
-        [self.web_origin.as_deref(), Some(self.app_origin.as_str())].into_iter().flatten().any(|own| own.trim_end_matches('/') == origin)
+        [self.web_origin.as_deref(), Some(self.app_origin.as_str())]
+            .into_iter()
+            .flatten()
+            .any(|own| own.trim_end_matches('/') == origin)
     }
 
     /// Revokes `token` at the provider (RFC 7009).
     async fn revoke(&self, provider_id: &str, token: &str) -> Result<(), AuthError> {
         let client = self.client(self.provider(provider_id)?)?;
-        let request = client.revoke_token(AccessToken::new(token.to_string()).into()).map_err(bad_gateway)?;
-        request.request_async(&oauth_http_client(self.http_client.clone())).await.map_err(bad_gateway)
+        let request = client
+            .revoke_token(AccessToken::new(token.to_string()).into())
+            .map_err(bad_gateway)?;
+        request
+            .request_async(&oauth_http_client(self.http_client.clone()))
+            .await
+            .map_err(bad_gateway)
     }
 }
 
@@ -158,15 +174,25 @@ where
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, AuthError> {
-        let session = Session::from_request_parts(parts, state).await.map_err(|(status, message)| AuthError(status, message))?;
-        Ok(AuthUser { user: current_user(&session, &MeghAuthState::from_ref(state).pool).await? })
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(|(status, message)| AuthError(status, message))?;
+        Ok(AuthUser {
+            user: current_user(&session, &MeghAuthState::from_ref(state).pool).await?,
+        })
     }
 }
 
 /// The user signed in to `session`.
 async fn current_user(session: &Session, pool: &crate::Db) -> Result<User, AuthError> {
-    let id: Uuid = session.get(USER_ID).await?.ok_or(AuthError(StatusCode::UNAUTHORIZED, "Not logged in"))?;
-    UserRepo::new(pool).get_by_id(id).await?.ok_or(AuthError(StatusCode::UNAUTHORIZED, "User not found"))
+    let id: Uuid = session
+        .get(USER_ID)
+        .await?
+        .ok_or(AuthError(StatusCode::UNAUTHORIZED, "Not logged in"))?;
+    UserRepo::new(pool)
+        .get_by_id(id)
+        .await?
+        .ok_or(AuthError(StatusCode::UNAUTHORIZED, "User not found"))
 }
 
 /// Signs `user_id` in to `session`, under a new session id.
@@ -244,7 +270,10 @@ pub fn basic_login_router(state: MeghAuthState, path: &str) -> Router {
 
 /// [`basic_login_router`] with a caller-configured [`CsrfLayer`].
 pub fn basic_login_router_with_csrf(state: MeghAuthState, path: &str, csrf: CsrfLayer) -> Router {
-    Router::new().route(path, post(basic_login)).route_layer(csrf).with_state(state)
+    Router::new()
+        .route(path, post(basic_login))
+        .route_layer(csrf)
+        .with_state(state)
 }
 
 /// Response returned by a successful [`basic_login_router`] sign-in.
@@ -260,11 +289,18 @@ async fn basic_login(
     credentials: Option<TypedHeader<Authorization<Basic>>>,
 ) -> Result<Json<BasicLoginResponse>, AuthError> {
     let TypedHeader(Authorization(basic)) = credentials.ok_or(AuthError::INVALID_CREDENTIALS)?;
-    let user = match UserRepo::new(&state.pool).verify_password(basic.username(), basic.password()).await {
-        Err(PasswordError::UserNotFound | PasswordError::NoPassword | PasswordError::WrongPassword) => return Err(AuthError::INVALID_CREDENTIALS),
+    let user = match UserRepo::new(&state.pool)
+        .verify_password(basic.username(), basic.password())
+        .await
+    {
+        Err(
+            PasswordError::UserNotFound | PasswordError::NoPassword | PasswordError::WrongPassword,
+        ) => return Err(AuthError::INVALID_CREDENTIALS),
         other => other?,
     };
-    let memberships = Tenants::new(state.pool.clone()).memberships(user.id).await?;
+    let memberships = Tenants::new(state.pool.clone())
+        .memberships(user.id)
+        .await?;
     sign_in(&session, user.id).await?;
     Ok(Json(BasicLoginResponse { user, memberships }))
 }
@@ -289,7 +325,15 @@ pub async fn oauth_login(
     ListQuery(query): ListQuery<FlowQuery>,
     session: Session,
 ) -> Result<Redirect, AuthError> {
-    authorize(&state, &provider_id, &session, query.return_to, ("", "select_account"), Vec::new()).await
+    authorize(
+        &state,
+        &provider_id,
+        &session,
+        query.return_to,
+        ("", "select_account"),
+        Vec::new(),
+    )
+    .await
 }
 
 /// Starts the OAuth flow for another account of the signed-in user (`/auth/google/connect?scope=...`, `scope` repeated
@@ -305,8 +349,18 @@ pub async fn oauth_connect(
     if let Some(tenant) = query.tenant_id {
         member_of(&state, &auth.user, tenant).await?;
     }
-    session.insert(&tenant_key(&provider_id), query.tenant_id).await?;
-    authorize(&state, &provider_id, &session, query.return_to, (CONNECT_STATE, "consent"), query.scope).await
+    session
+        .insert(&tenant_key(&provider_id), query.tenant_id)
+        .await?;
+    authorize(
+        &state,
+        &provider_id,
+        &session,
+        query.return_to,
+        (CONNECT_STATE, "consent"),
+        query.scope,
+    )
+    .await
 }
 
 /// Sends the browser to the provider with PKCE: its default scopes and `scopes`. The `(state prefix, prompt)` pair
@@ -323,11 +377,23 @@ async fn authorize(
     let csrf = CsrfToken::new(format!("{prefix}{}", CsrfToken::new_random().secret()));
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let return_to = return_to.filter(|page| state.is_own_page(page));
-    session.insert(&attempt_key(provider_id), (csrf.secret(), verifier.secret(), return_to)).await?;
+    session
+        .insert(
+            &attempt_key(provider_id),
+            (csrf.secret(), verifier.secret(), return_to),
+        )
+        .await?;
     let (url, _) = state
         .client(provider)?
         .authorize_url(|| csrf)
-        .add_scopes(provider.default_scopes.iter().cloned().chain(scopes).map(Scope::new))
+        .add_scopes(
+            provider
+                .default_scopes
+                .iter()
+                .cloned()
+                .chain(scopes)
+                .map(Scope::new),
+        )
         .set_pkce_challenge(challenge)
         .add_extra_param("access_type", "offline")
         .add_extra_param("include_granted_scopes", "true")
@@ -343,13 +409,25 @@ pub async fn oauth_callback(
     Query(query): Query<OAuthCallbackQuery>,
     session: Session,
 ) -> Result<Response, AuthError> {
-    let connecting = query.state.as_deref().is_some_and(|state| state.starts_with(CONNECT_STATE));
+    let connecting = query
+        .state
+        .as_deref()
+        .is_some_and(|state| state.starts_with(CONNECT_STATE));
     let (verifier, return_to) = take_attempt(&session, &provider_id, query.state).await?;
     if let Some(error) = query.error {
-        tracing::error!("sign-in was not completed: {error} ({})", query.error_description.unwrap_or_default());
-        return Err(AuthError(StatusCode::BAD_REQUEST, "sign-in was not completed"));
+        tracing::error!(
+            "sign-in was not completed: {error} ({})",
+            query.error_description.unwrap_or_default()
+        );
+        return Err(AuthError(
+            StatusCode::BAD_REQUEST,
+            "sign-in was not completed",
+        ));
     }
-    let code = query.code.ok_or(AuthError(StatusCode::BAD_REQUEST, "Missing code in callback"))?;
+    let code = query.code.ok_or(AuthError(
+        StatusCode::BAD_REQUEST,
+        "Missing code in callback",
+    ))?;
 
     let provider = state.provider(&provider_id)?;
     let tokens = state
@@ -359,19 +437,37 @@ pub async fn oauth_callback(
         .request_async(&oauth_http_client(state.http_client.clone()))
         .await
         .map_err(bad_gateway)?;
-    let userinfo_url = provider.userinfo_url.as_deref().ok_or(AuthError(StatusCode::INTERNAL_SERVER_ERROR, "invalid provider configuration"))?;
-    let info = fetch_user_info(&state.http_client, userinfo_url, tokens.access_token().secret()).await.map_err(bad_gateway)?;
+    let userinfo_url = provider.userinfo_url.as_deref().ok_or(AuthError(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "invalid provider configuration",
+    ))?;
+    let info = fetch_user_info(
+        &state.http_client,
+        userinfo_url,
+        tokens.access_token().secret(),
+    )
+    .await
+    .map_err(bad_gateway)?;
     if info.email_verified != Some(true) {
-        return Err(AuthError(StatusCode::FORBIDDEN, "the provider has not verified this email"));
+        return Err(AuthError(
+            StatusCode::FORBIDDEN,
+            "the provider has not verified this email",
+        ));
     }
 
     let payload = if connecting {
         let tenant: Option<Uuid> = session.remove(&tenant_key(&provider_id)).await?.flatten();
         let account = match tenant {
-            Some(tenant) => save_tenant_account(&state, &provider_id, tenant, info, &tokens).await?,
+            Some(tenant) => {
+                save_tenant_account(&state, &provider_id, tenant, info, &tokens).await?
+            }
             None => save_own_account(&state, &session, &provider_id, info, &tokens).await?,
         };
-        let account = AccountView { account_id: account.account_id, provider: account.provider, email: account.email };
+        let account = AccountView {
+            account_id: account.account_id,
+            provider: account.provider,
+            email: account.email,
+        };
         serde_json::json!({ "type": "oauth_connect_success", "account": account })
     } else {
         let login = UpsertUserInput {
@@ -381,7 +477,10 @@ pub async fn oauth_callback(
             display_name: info.name.clone(),
             photo_url: info.picture.clone(),
         };
-        let user = UserRepo::new(&state.pool).upsert(&login).await.map_err(disabled)?;
+        let user = UserRepo::new(&state.pool)
+            .upsert(&login)
+            .await
+            .map_err(disabled)?;
         save_account(&state, &provider_id, info, &tokens).await?;
         give_a_tenant(&state, &user).await?;
         sign_in(&session, user.id).await?;
@@ -401,29 +500,54 @@ async fn give_a_tenant(state: &MeghAuthState, user: &User) -> Result<(), AuthErr
 
 /// Errs with `403` unless `user` is a member of `tenant`.
 async fn member_of(state: &MeghAuthState, user: &User, tenant: Uuid) -> Result<(), AuthError> {
-    let memberships = Tenants::new(state.pool.clone()).memberships(user.id).await?;
-    let member = memberships.iter().any(|membership| membership.tenant_id == tenant);
-    member.then_some(()).ok_or(AuthError(StatusCode::FORBIDDEN, "you are not a member of that tenant"))
+    let memberships = Tenants::new(state.pool.clone())
+        .memberships(user.id)
+        .await?;
+    let member = memberships
+        .iter()
+        .any(|membership| membership.tenant_id == tenant);
+    member.then_some(()).ok_or(AuthError(
+        StatusCode::FORBIDDEN,
+        "you are not a member of that tenant",
+    ))
 }
 
 /// Saves an account of the signed-in user's own: its email must be theirs.
-async fn save_own_account(state: &MeghAuthState, session: &Session, provider: &str, info: OAuthUserInfo, tokens: &BasicTokenResponse) -> Result<ConnectedAccount, AuthError> {
+async fn save_own_account(
+    state: &MeghAuthState,
+    session: &Session,
+    provider: &str,
+    info: OAuthUserInfo,
+    tokens: &BasicTokenResponse,
+) -> Result<ConnectedAccount, AuthError> {
     let user = current_user(session, &state.pool).await?;
     if !user.email.eq_ignore_ascii_case(&info.email) {
-        return Err(AuthError(StatusCode::FORBIDDEN, "that account's email is not yours"));
+        return Err(AuthError(
+            StatusCode::FORBIDDEN,
+            "that account's email is not yours",
+        ));
     }
     save_account(state, provider, info, tokens).await
 }
 
 /// Saves any account as `tenant`'s, unless another tenant has it (`409`).
-async fn save_tenant_account(state: &MeghAuthState, provider: &str, tenant: Uuid, info: OAuthUserInfo, tokens: &BasicTokenResponse) -> Result<ConnectedAccount, AuthError> {
+async fn save_tenant_account(
+    state: &MeghAuthState,
+    provider: &str,
+    tenant: Uuid,
+    info: OAuthUserInfo,
+    tokens: &BasicTokenResponse,
+) -> Result<ConnectedAccount, AuthError> {
     let owner: Option<Option<Uuid>> = Db::query_scalar("SELECT tenant_id FROM connected_accounts WHERE account_id = $1 AND provider = $2 AND deleted_at IS NULL")
         .bind(&info.subject)
         .bind(provider)
         .fetch_optional(&state.pool)
         .await?;
     if owner.flatten().is_some_and(|owner| owner != tenant) {
-        return Err(AuthError(StatusCode::CONFLICT, "another tenant has connected that account"));
+        return Err(AuthError(
+            StatusCode::CONFLICT,
+            "another tenant has connected that account",
+        ));
     }
     let account = save_account(state, provider, info, tokens).await?;
     Db::query("UPDATE connected_accounts SET tenant_id = $3, auth = 'oauth', deleted_at = NULL WHERE account_id = $1 AND provider = $2")
@@ -435,7 +559,12 @@ async fn save_tenant_account(state: &MeghAuthState, provider: &str, tenant: Uuid
     Ok(account)
 }
 
-async fn save_account(state: &MeghAuthState, provider: &str, info: OAuthUserInfo, tokens: &BasicTokenResponse) -> Result<ConnectedAccount, AuthError> {
+async fn save_account(
+    state: &MeghAuthState,
+    provider: &str,
+    info: OAuthUserInfo,
+    tokens: &BasicTokenResponse,
+) -> Result<ConnectedAccount, AuthError> {
     let tokens = OAuth2Tokens::from(tokens);
     let account = ConnectedAccount {
         account_id: info.subject,
@@ -454,7 +583,11 @@ async fn save_account(state: &MeghAuthState, provider: &str, info: OAuthUserInfo
 
 /// The page the flow ends on: in a popup it posts `payload` to the opening page and closes itself, otherwise it goes
 /// on to the page the flow was started from, or the page after login.
-pub(crate) fn popup(state: &MeghAuthState, payload: serde_json::Value, return_to: Option<String>) -> Response {
+pub(crate) fn popup(
+    state: &MeghAuthState,
+    payload: serde_json::Value,
+    return_to: Option<String>,
+) -> Response {
     let target = state.web_origin.as_deref().unwrap_or(&state.app_origin);
     let html = format!(
         r#"<!doctype html><meta charset="utf-8"><body data-payload="{}" data-target="{}" data-fallback="{}"><script>
@@ -464,7 +597,9 @@ else if(d.fallback){{window.location.href=d.fallback;}}
 </script>"#,
         html_escape::encode_double_quoted_attribute(&payload.to_string()),
         html_escape::encode_double_quoted_attribute(target),
-        html_escape::encode_double_quoted_attribute(return_to.as_deref().unwrap_or(&state.redirect_after_login)),
+        html_escape::encode_double_quoted_attribute(
+            return_to.as_deref().unwrap_or(&state.redirect_after_login)
+        ),
     );
     Html(html).into_response()
 }
@@ -484,12 +619,22 @@ pub struct AccountRequest {
 }
 
 /// The user's account at the provider: one whose email is the user's. Anyone else's is not found.
-async fn own_account(state: &MeghAuthState, provider: &str, account_id: &str, user: &User) -> Result<ConnectedAccount, AuthError> {
+async fn own_account(
+    state: &MeghAuthState,
+    provider: &str,
+    account_id: &str,
+    user: &User,
+) -> Result<ConnectedAccount, AuthError> {
     state
         .accounts()
         .get(account_id, provider)
         .await?
-        .filter(|account| account.email.as_deref().is_some_and(|email| email.eq_ignore_ascii_case(&user.email)))
+        .filter(|account| {
+            account
+                .email
+                .as_deref()
+                .is_some_and(|email| email.eq_ignore_ascii_case(&user.email))
+        })
         .ok_or(AuthError(StatusCode::NOT_FOUND, "no such account"))
 }
 
@@ -503,7 +648,10 @@ pub async fn oauth_disconnect(
 ) -> Result<StatusCode, AuthError> {
     let account = own_account(&state, &provider_id, &request.account_id, &auth.user).await?;
     let _ = state.revoke(&provider_id, &account.access_token).await;
-    state.accounts().disconnect(&account.account_id, &provider_id).await?;
+    state
+        .accounts()
+        .disconnect(&account.account_id, &provider_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -521,17 +669,30 @@ pub async fn oauth_revoke(
 }
 
 /// Returns the current authenticated user and their memberships.
-pub async fn auth_me(State(state): State<MeghAuthState>, auth: AuthUser) -> Result<Json<AuthMeResponse>, AuthError> {
-    let memberships = Tenants::new(state.pool.clone()).memberships(auth.user.id).await?;
-    Ok(Json(AuthMeResponse { user: auth.user, memberships }))
+pub async fn auth_me(
+    State(state): State<MeghAuthState>,
+    auth: AuthUser,
+) -> Result<Json<AuthMeResponse>, AuthError> {
+    let memberships = Tenants::new(state.pool.clone())
+        .memberships(auth.user.id)
+        .await?;
+    Ok(Json(AuthMeResponse {
+        user: auth.user,
+        memberships,
+    }))
 }
 
 /// Ends the current session and clears the JWT cookie (a token already issued stays valid until it expires).
-pub async fn auth_logout(session: Session, jar: CookieJar) -> Result<(CookieJar, Json<serde_json::Value>), AuthError> {
+pub async fn auth_logout(
+    session: Session,
+    jar: CookieJar,
+) -> Result<(CookieJar, Json<serde_json::Value>), AuthError> {
     session.flush().await?;
-    Ok((jar.remove(Cookie::build(JWT_COOKIE).path("/")), Json(serde_json::json!({ "status": "ok" }))))
+    Ok((
+        jar.remove(Cookie::build(JWT_COOKIE).path("/")),
+        Json(serde_json::json!({ "status": "ok" })),
+    ))
 }
-
 
 fn attempt_key(provider: &str) -> String {
     format!("oauth:{provider}")
@@ -544,9 +705,18 @@ fn tenant_key(provider: &str) -> String {
 
 /// The PKCE verifier and the page to return to of the login this callback answers. The stored attempt is consumed, so
 /// a callback works once, and the returned `state` must equal the one that was sent.
-async fn take_attempt(session: &Session, provider: &str, returned: Option<String>) -> Result<(PkceCodeVerifier, Option<String>), AuthError> {
-    let stored: Option<(String, String, Option<String>)> = session.remove(&attempt_key(provider)).await?;
-    let (state, verifier, return_to) = stored.ok_or(AuthError(StatusCode::BAD_REQUEST, "no login in progress"))?;
-    let matches = returned.is_some_and(|returned| CsrfToken::new(state) == CsrfToken::new(returned));
-    matches.then(|| (PkceCodeVerifier::new(verifier), return_to)).ok_or(AuthError(StatusCode::FORBIDDEN, "state mismatch"))
+async fn take_attempt(
+    session: &Session,
+    provider: &str,
+    returned: Option<String>,
+) -> Result<(PkceCodeVerifier, Option<String>), AuthError> {
+    let stored: Option<(String, String, Option<String>)> =
+        session.remove(&attempt_key(provider)).await?;
+    let (state, verifier, return_to) =
+        stored.ok_or(AuthError(StatusCode::BAD_REQUEST, "no login in progress"))?;
+    let matches =
+        returned.is_some_and(|returned| CsrfToken::new(state) == CsrfToken::new(returned));
+    matches
+        .then(|| (PkceCodeVerifier::new(verifier), return_to))
+        .ok_or(AuthError(StatusCode::FORBIDDEN, "state mismatch"))
 }

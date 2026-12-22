@@ -1,10 +1,10 @@
 //! Price: the ledger of what a product or service cost and from when. The item keeps its current price; each
 //! create, and each change of price or currency, adds a row in the same transaction. Nobody writes the ledger directly.
 
+use crate::{Db, Tx};
 use axum::extract::State;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use crate::{Db, Tx};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -12,9 +12,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::auth::crud::{self, Row};
-use crate::auth::rest::{
-    ApiError, ApiResult, AppContext, Changes, Input, Key, ListRequest, Page,
-};
+use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 use crate::billing::value::{Currency, Micros};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type, ToSchema)]
@@ -26,9 +24,7 @@ pub enum ItemKind {
 }
 
 #[crate::entity(table = "prices", keys = ["tenant_id", "id"], timestamps, soft_delete)]
-#[derive(
-    Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Validate, sqlx::FromRow, ToSchema)]
 pub struct Price {
     pub tenant_id: Uuid,
     #[serde(default = "Uuid::now_v7")]
@@ -79,15 +75,13 @@ pub(super) async fn patch<T: Priced>(pool: &Db, body: Changes) -> ApiResult<T> {
 }
 
 /// The item's price, its row locked until the transaction ends, so changes of one item are recorded in turn.
-async fn locked_price<T: Priced>(
-    transaction: &mut Tx,
-    key: &Key,
-) -> ApiResult<(Micros, Currency)> {
+async fn locked_price<T: Priced>(transaction: &mut Tx, key: &Key) -> ApiResult<(Micros, Currency)> {
     let sql = format!(
         "SELECT * FROM {} WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         T::TABLE_NAME
     );
-    Db::query_as::<T>(&sql).sqlite(sql.replace(" FOR UPDATE", ""))
+    Db::query_as::<T>(&sql)
+        .sqlite(sql.replace(" FOR UPDATE", ""))
         .bind(key.tenant_id)
         .bind(key.id)
         .fetch_optional(&mut *transaction)

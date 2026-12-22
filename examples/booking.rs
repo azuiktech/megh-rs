@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::{Extension, Router};
-use megh::billing::ids::Formats;
-use megh::auth::rest::AppContext;
 use megh::auth::client_credentials::token_router;
 use megh::auth::http::basic_login_router;
-use megh::auth::{csrf_unless_bearer, jwt_session, JwtSession};
-use megh::{auth_router, authorizer, MeghAuthState};
+use megh::auth::rest::AppContext;
+use megh::auth::{JwtSession, csrf_unless_bearer, jwt_session};
+use megh::billing::ids::Formats;
+use megh::{MeghAuthState, auth_router, authorizer};
 use tokio::net::TcpListener;
 use tower::Layer;
-use tower_http::csrf::CsrfLayer;
 use tower::util::MapRequestLayer;
+use tower_http::csrf::CsrfLayer;
 use tower_sessions::SessionManagerLayer;
 use tower_sessions_sqlx_store::PostgresStore;
 use utoipa_axum::router::OpenApiRouter;
@@ -29,11 +29,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     pool.migrate().await?;
     let sessions = PostgresStore::new(sessions_pool);
     sessions.migrate().await?;
-    let jwt = JwtSession::new(std::env::var("JWT_SECRET")?.as_bytes(), Duration::from_secs(15 * 60), pool.clone());
+    let jwt = JwtSession::new(
+        std::env::var("JWT_SECRET")?.as_bytes(),
+        Duration::from_secs(15 * 60),
+        pool.clone(),
+    );
     let auth = MeghAuthState::new(pool.clone());
 
     let routes = megh::booking::router().merge(megh::billing::router());
-    let (api, spec) = OpenApiRouter::with_openapi(megh::booking::openapi()).nest("/api/v1", routes).split_for_parts();
+    let (api, spec) = OpenApiRouter::with_openapi(megh::booking::openapi())
+        .nest("/api/v1", routes)
+        .split_for_parts();
     let api = api
         .layer(from_fn(authorizer))
         .layer(Extension(Formats::default()))
@@ -51,6 +57,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let address = std::env::var("ADDRESS").unwrap_or_else(|_| "127.0.0.1:8080".into());
     println!("booking and billing API on http://{address}, docs at http://{address}/docs");
-    axum::serve(TcpListener::bind(&address).await?, axum::ServiceExt::into_make_service(app)).await?;
+    axum::serve(
+        TcpListener::bind(&address).await?,
+        axum::ServiceExt::into_make_service(app),
+    )
+    .await?;
     Ok(())
 }

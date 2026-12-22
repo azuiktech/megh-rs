@@ -18,7 +18,8 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint": "oxlint"
   },
   "dependencies": {
     "@a2ui/lit": "^0.16.0",
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "happy-dom": "^21.0.4",
+    "oxlint": "^1.99.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

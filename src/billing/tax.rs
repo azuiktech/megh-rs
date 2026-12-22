@@ -51,7 +51,10 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<Tax>))),
 )]
-async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<Tax>> {
+async fn list(
+    State(ctx): State<AppContext>,
+    Input(request): Input<ListRequest>,
+) -> ApiResult<Page<Tax>> {
     crud::list(&ctx.pool, &request).await
 }
 

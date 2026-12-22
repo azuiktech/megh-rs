@@ -6,7 +6,7 @@ mod parse;
 mod sqlx_type;
 
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, ItemStruct};
+use syn::{ItemStruct, parse_macro_input};
 
 /// Maps a struct to a table: `#[entity(table = "clients", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]`.
 #[proc_macro_attribute]
@@ -18,10 +18,11 @@ pub fn entity(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 }
 
-
 /// Stores a type per database: `sqlx_type!(T, match driver { Postgres => (write, read), _ => (write, read) })`.
 #[proc_macro]
 pub fn sqlx_type(input: TokenStream) -> TokenStream {
     let spec = parse_macro_input!(input as sqlx_type::Spec);
-    sqlx_type::expand(spec).unwrap_or_else(syn::Error::into_compile_error).into()
+    sqlx_type::expand(spec)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }

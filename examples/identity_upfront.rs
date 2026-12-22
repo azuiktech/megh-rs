@@ -22,22 +22,39 @@ async fn main() -> Fallible<()> {
     browser.say("hi").await?;
     salon.heard().await?;
 
-    salon.say(Surface::new().text("Welcome! Your email or phone?").input("Email or phone", "contact").button("Send", "submit"), guest).await?;
+    salon
+        .say(
+            Surface::new()
+                .text("Welcome! Your email or phone?")
+                .input("Email or phone", "contact")
+                .button("Send", "submit"),
+            guest,
+        )
+        .await?;
     let asked = browser.next().await?;
-    browser.press(&asked, "submit", json!({"contact": email})).await?;
-    let contact = action(&salon.heard().await?)["contact"].as_str().unwrap_or_default().to_string();
+    browser
+        .press(&asked, "submit", json!({"contact": email}))
+        .await?;
+    let contact = action(&salon.heard().await?)["contact"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let browser = match salon.known(&contact).await? {
         Some(client) => {
             salon.verify(&mut browser).await?;
             salon.identified(browser, client).await?
         }
         None => {
-            salon.say(Surface::intake().filled(&json!({"email": contact})), guest).await?;
+            salon
+                .say(Surface::intake().filled(&json!({"email": contact})), guest)
+                .await?;
             let form = browser.next().await?;
             browser.press(&form, "submit", json!({"first_name": "Grace", "last_name": "Hopper", "name": "Grace Hopper", "email": contact})).await?;
             let details = action(&salon.heard().await?);
             salon.verify(&mut browser).await?;
-            salon.api("PATCH", &format!("clients/{guest}"), details).await?;
+            salon
+                .api("PATCH", &format!("clients/{guest}"), details)
+                .await?;
             browser
         }
     };
@@ -46,7 +63,14 @@ async fn main() -> Fallible<()> {
     let choice = salon.choose(&mut browser).await?;
     let booked = salon.book(&mut browser, client, &choice).await?;
 
-    println!("guest {guest} is now client {client}; booked {} for that client", booked["id"]);
-    println!("messages: the client has {}, the guest {}", salon.messages_of(client).await?, salon.messages_of(guest).await?);
+    println!(
+        "guest {guest} is now client {client}; booked {} for that client",
+        booked["id"]
+    );
+    println!(
+        "messages: the client has {}, the guest {}",
+        salon.messages_of(client).await?,
+        salon.messages_of(guest).await?
+    );
     Ok(())
 }

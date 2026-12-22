@@ -1,6 +1,6 @@
 //! Unit tests for Shiro Grant matching and route grant derivation.
 
-use megh::{request_action, request_grant, Grant};
+use megh::{Grant, request_action, request_grant};
 
 #[test]
 fn test_request_action_mapping() {

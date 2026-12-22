@@ -1,10 +1,10 @@
 use chrono::{Duration, Utc};
-use megh::auth::{
-    build_authorization_url, AuthUrlOptions, BasicTokenResponse, CsrfToken, OAuthFlowMode,
-    OAuthProviderConfig, OAuthUserInfo, PkceCodeChallenge, TokenResponse,
-};
-use megh::account::{ConnectedAccount, OAuth2Tokens};
 use megh::Table;
+use megh::account::{ConnectedAccount, OAuth2Tokens};
+use megh::auth::{
+    AuthUrlOptions, BasicTokenResponse, CsrfToken, OAuthFlowMode, OAuthProviderConfig,
+    OAuthUserInfo, PkceCodeChallenge, TokenResponse, build_authorization_url,
+};
 
 #[test]
 fn test_connected_account_table_metadata() {
@@ -113,7 +113,9 @@ fn test_build_auth_url_web_and_desktop_modes() {
     let web_url_str = web_url.as_str();
     assert!(web_url_str.starts_with("https://accounts.google.com/o/oauth2/v2/auth"));
     assert!(web_url_str.contains("client_id=google-client-id-123.apps.googleusercontent.com"));
-    assert!(web_url_str.contains("redirect_uri=https%3A%2F%2Fkyrios.example.com%2Fapi%2Fauth%2Fgoogle%2Fcallback"));
+    assert!(web_url_str.contains(
+        "redirect_uri=https%3A%2F%2Fkyrios.example.com%2Fapi%2Fauth%2Fgoogle%2Fcallback"
+    ));
     assert!(web_url_str.contains("response_type=code"));
     assert!(web_url_str.contains("state=csrf-state-abc"));
     assert!(web_url_str.contains("access_type=offline"));
@@ -237,18 +239,32 @@ async fn test_connected_account_repo_persistence() {
     assert_eq!(saved.access_token, "token-123");
 
     // Lookup by PK
-    let fetched = repo.get(&account_id, "google").await.expect("get account").expect("account exists");
+    let fetched = repo
+        .get(&account_id, "google")
+        .await
+        .expect("get account")
+        .expect("account exists");
     assert_eq!(fetched.email.as_deref(), Some(email.as_str()));
 
     // Lookup by email
-    let by_email = repo.find_by_email_or_account(&email, "google").await.expect("find by email").expect("found");
+    let by_email = repo
+        .find_by_email_or_account(&email, "google")
+        .await
+        .expect("find by email")
+        .expect("found");
     assert_eq!(by_email.account_id, account_id);
 
     // Disconnect
-    let disconnected = repo.disconnect(&account_id, "google").await.expect("disconnect");
+    let disconnected = repo
+        .disconnect(&account_id, "google")
+        .await
+        .expect("disconnect");
     assert!(disconnected);
 
-    let after_disconnect = repo.find_by_email_or_account(&email, "google").await.expect("find after disconnect");
+    let after_disconnect = repo
+        .find_by_email_or_account(&email, "google")
+        .await
+        .expect("find after disconnect");
     assert!(after_disconnect.is_none());
 
     // Cleanup

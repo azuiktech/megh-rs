@@ -18,10 +18,12 @@
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint": "oxlint"
   },
   "devDependencies": {
     "@typescript/typescript6": "^6.0.2",
+    "oxlint": "^1.99.0",
     "puppeteer-core": "^25.19.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",

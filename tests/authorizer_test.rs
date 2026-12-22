@@ -1,16 +1,16 @@
 //! Integration tests for generic route-based Authorizer middleware.
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get};
-use axum::Router;
 use chrono::Utc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use megh::{authorizer, Member};
+use megh::{Member, authorizer};
 
 fn create_test_member() -> Member {
     Member {
@@ -36,7 +36,10 @@ async fn fake_auth_injector(mut req: Request<Body>, next: Next) -> Response {
 
 fn build_test_router() -> Router {
     let api = Router::new()
-        .route("/invoices", get(|| async { "ok-invoices" }).post(|| async { "ok-create-invoice" }))
+        .route(
+            "/invoices",
+            get(|| async { "ok-invoices" }).post(|| async { "ok-create-invoice" }),
+        )
         .route("/invoices/{id}", get(|| async { "ok-invoice-detail" }))
         .route("/members/{id}", delete(|| async { "ok-delete-member" }))
         .layer(middleware::from_fn(authorizer));

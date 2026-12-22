@@ -25,38 +25,63 @@ use axum::middleware::from_fn;
 use axum::response::Html;
 use axum::routing::get;
 use axum::{Extension, Router};
-use megh::account::{Connections, Secret};
-use megh::{authorizer, connections_router, Encryptor, Grant, MeghAuthState};
-use serde_json::{json, Value};
 use megh::Db;
+use megh::account::{Connections, Secret};
+use megh::{Encryptor, Grant, MeghAuthState, authorizer, connections_router};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 
 const KEY: [u8; 32] = [7u8; 32];
 
 async fn tenant(pool: &Db) -> Uuid {
-    Db::query_scalar("INSERT INTO tenants (name) VALUES ('Shop') RETURNING id").fetch_one(pool).await.unwrap()
+    Db::query_scalar("INSERT INTO tenants (name) VALUES ('Shop') RETURNING id")
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 fn grants(tenant: Uuid) -> Vec<Grant> {
-    [format!("connections:*"), format!("tenants:read:{tenant}")].iter().map(Grant::new).collect()
+    [
+        "connections:*".to_string(),
+        format!("tenants:read:{tenant}"),
+    ]
+    .iter()
+    .map(Grant::new)
+    .collect()
 }
 
 fn app(pool: &Db, grants: Vec<Grant>) -> Router {
     let state = MeghAuthState::new(pool.clone()).with_token_encryptor(Encryptor::new(&KEY));
-    Router::new().nest("/api/v1", connections_router(state).layer(from_fn(authorizer))).layer(Extension(grants))
+    Router::new()
+        .nest(
+            "/api/v1",
+            connections_router(state).layer(from_fn(authorizer)),
+        )
+        .layer(Extension(grants))
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
     let request = Request::builder().method(method).uri(uri);
     let request = match body {
         Value::Null => request.body(Body::empty()),
-        body => request.header("content-type", "application/json").body(Body::from(body.to_string())),
+        body => request
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
     };
-    let response = app.clone().oneshot(megh::booking::rewrite_aip_136(request.unwrap())).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(megh::booking::rewrite_aip_136(request.unwrap()))
+        .await
+        .unwrap();
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 /// A site on a local port serving `page` at `/`; its origin.
@@ -78,18 +103,52 @@ async fn a_bearer_connection_is_stored_for_the_tenant_and_listed_without_its_tok
     let app = app(&pool, grants(mine));
     let url = site("<html><head><title>CRM</title></head></html>").await;
 
-    let (status, created) = call(&app, "POST", &format!("/api/v1/tenants/{mine}/connections"), json!({"url": url, "bearer": {"token": "tok-123"}})).await;
-    let (_, listed) = call(&app, "GET", &format!("/api/v1/tenants/{mine}/connections"), Value::Null).await;
+    let (status, created) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        json!({"url": url, "bearer": {"token": "tok-123"}}),
+    )
+    .await;
+    let (_, listed) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        Value::Null,
+    )
+    .await;
     let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
-    let stored: String = Db::query_scalar("SELECT access_token FROM connected_accounts WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap();
+    let stored: String =
+        Db::query_scalar("SELECT access_token FROM connected_accounts WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
 
     assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!((created["provider"].as_str(), created["account_id"].as_str(), created["url"].as_str()), (Some("url"), Some(id.to_string().as_str()), Some(url.as_str())));
+    assert_eq!(
+        (
+            created["provider"].as_str(),
+            created["account_id"].as_str(),
+            created["url"].as_str()
+        ),
+        (
+            Some("url"),
+            Some(id.to_string().as_str()),
+            Some(url.as_str())
+        )
+    );
     assert_eq!(created["auth"], json!("bearer"));
     assert_eq!(listed, json!([created]));
-    assert!(!listed.to_string().contains("tok-123"), "no token is sent back: {listed}");
+    assert!(
+        !listed.to_string().contains("tok-123"),
+        "no token is sent back: {listed}"
+    );
     assert_ne!(stored, "tok-123", "the token is ciphertext in the database");
-    assert_eq!(connections(&pool).secret(mine, id).await.unwrap(), Secret::Bearer("tok-123".into()));
+    assert_eq!(
+        connections(&pool).secret(mine, id).await.unwrap(),
+        Secret::Bearer("tok-123".into())
+    );
 }
 
 dual!(an_api_key_is_sent_in_x_api_key_unless_another_header_is_given);
@@ -99,28 +158,82 @@ async fn an_api_key_is_sent_in_x_api_key_unless_another_header_is_given(pool: Db
     let url = site("<html></html>").await;
     let path = format!("/api/v1/tenants/{mine}/connections");
 
-    let (_, default) = call(&app, "POST", &path, json!({"url": format!("{url}/a"), "api_key": {"key": "k1"}})).await;
-    let (_, named) = call(&app, "POST", &path, json!({"url": format!("{url}/b"), "api_key": {"key": "k2", "header": "X-Shop-Key"}})).await;
-    let secret = |connection: &Value| serde_json::from_value::<Uuid>(connection["id"].clone()).unwrap();
+    let (_, default) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": format!("{url}/a"), "api_key": {"key": "k1"}}),
+    )
+    .await;
+    let (_, named) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": format!("{url}/b"), "api_key": {"key": "k2", "header": "X-Shop-Key"}}),
+    )
+    .await;
+    let secret =
+        |connection: &Value| serde_json::from_value::<Uuid>(connection["id"].clone()).unwrap();
 
-    assert_eq!((default["auth"].as_str(), default["key_header"].as_str()), (Some("api_key"), Some("X-API-Key")));
-    assert_eq!(connections(&pool).secret(mine, secret(&default)).await.unwrap(), Secret::ApiKey { header: "X-API-Key".into(), key: "k1".into() });
-    assert_eq!(connections(&pool).secret(mine, secret(&named)).await.unwrap(), Secret::ApiKey { header: "X-Shop-Key".into(), key: "k2".into() });
+    assert_eq!(
+        (default["auth"].as_str(), default["key_header"].as_str()),
+        (Some("api_key"), Some("X-API-Key"))
+    );
+    assert_eq!(
+        connections(&pool)
+            .secret(mine, secret(&default))
+            .await
+            .unwrap(),
+        Secret::ApiKey {
+            header: "X-API-Key".into(),
+            key: "k1".into()
+        }
+    );
+    assert_eq!(
+        connections(&pool)
+            .secret(mine, secret(&named))
+            .await
+            .unwrap(),
+        Secret::ApiKey {
+            header: "X-Shop-Key".into(),
+            key: "k2".into()
+        }
+    );
 }
 
 dual!(the_icon_is_the_sites_link_rel_icon_or_else_its_favicon);
 async fn the_icon_is_the_sites_link_rel_icon_or_else_its_favicon(pool: Db) {
     let mine = tenant(&pool).await;
     let app = app(&pool, grants(mine));
-    let with_icon = site(r#"<html><head><link rel="shortcut icon" href="/static/logo.png"></head></html>"#).await;
+    let with_icon =
+        site(r#"<html><head><link rel="shortcut icon" href="/static/logo.png"></head></html>"#)
+            .await;
     let without = site("<html><head></head></html>").await;
     let path = format!("/api/v1/tenants/{mine}/connections");
 
-    let (_, linked) = call(&app, "POST", &path, json!({"url": format!("{with_icon}/api/mcp"), "bearer": {"token": "t"}})).await;
-    let (_, fallback) = call(&app, "POST", &path, json!({"url": format!("{without}/api/mcp"), "bearer": {"token": "t"}})).await;
+    let (_, linked) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": format!("{with_icon}/api/mcp"), "bearer": {"token": "t"}}),
+    )
+    .await;
+    let (_, fallback) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": format!("{without}/api/mcp"), "bearer": {"token": "t"}}),
+    )
+    .await;
 
-    assert_eq!(linked["icon_url"], json!(format!("{with_icon}/static/logo.png")));
-    assert_eq!(fallback["icon_url"], json!(format!("{without}/favicon.ico")));
+    assert_eq!(
+        linked["icon_url"],
+        json!(format!("{with_icon}/static/logo.png"))
+    );
+    assert_eq!(
+        fallback["icon_url"],
+        json!(format!("{without}/favicon.ico"))
+    );
 }
 
 dual!(known_accounts_of_the_tenant_are_listed_and_other_tenants_are_not);
@@ -134,12 +247,25 @@ async fn known_accounts_of_the_tenant_are_listed_and_other_tenants_are_not(pool:
         .unwrap();
     let app = app(&pool, grants(mine));
 
-    let (status, listed) = call(&app, "GET", &format!("/api/v1/tenants/{mine}/connections"), Value::Null).await;
+    let (status, listed) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        Value::Null,
+    )
+    .await;
 
     assert_eq!(status, StatusCode::OK, "{listed}");
     let listed = listed.as_array().unwrap();
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!((listed[0]["provider"].as_str(), listed[0]["email"].as_str(), listed[0]["auth"].as_str()), (Some("google"), Some("shop@example.com"), Some("oauth")));
+    assert_eq!(
+        (
+            listed[0]["provider"].as_str(),
+            listed[0]["email"].as_str(),
+            listed[0]["auth"].as_str()
+        ),
+        (Some("google"), Some("shop@example.com"), Some("oauth"))
+    );
 }
 
 dual!(two_tenants_connecting_the_same_url_keep_their_own_token);
@@ -148,12 +274,30 @@ async fn two_tenants_connecting_the_same_url_keep_their_own_token(pool: Db) {
     let url = site("<html></html>").await;
     let body = |token: &str| json!({"url": url, "bearer": {"token": token}});
 
-    let (_, first) = call(&app(&pool, grants(mine)), "POST", &format!("/api/v1/tenants/{mine}/connections"), body("mine")).await;
-    let (_, second) = call(&app(&pool, grants(other)), "POST", &format!("/api/v1/tenants/{other}/connections"), body("theirs")).await;
+    let (_, first) = call(
+        &app(&pool, grants(mine)),
+        "POST",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        body("mine"),
+    )
+    .await;
+    let (_, second) = call(
+        &app(&pool, grants(other)),
+        "POST",
+        &format!("/api/v1/tenants/{other}/connections"),
+        body("theirs"),
+    )
+    .await;
     let id = |connection: &Value| serde_json::from_value::<Uuid>(connection["id"].clone()).unwrap();
 
-    assert_eq!(connections(&pool).secret(mine, id(&first)).await.unwrap(), Secret::Bearer("mine".into()));
-    assert_eq!(connections(&pool).secret(other, id(&second)).await.unwrap(), Secret::Bearer("theirs".into()));
+    assert_eq!(
+        connections(&pool).secret(mine, id(&first)).await.unwrap(),
+        Secret::Bearer("mine".into())
+    );
+    assert_eq!(
+        connections(&pool).secret(other, id(&second)).await.unwrap(),
+        Secret::Bearer("theirs".into())
+    );
 }
 
 dual!(a_disconnected_card_stays_and_connects_again);
@@ -162,21 +306,54 @@ async fn a_disconnected_card_stays_and_connects_again(pool: Db) {
     let app = app(&pool, grants(mine));
     let url = site("<html></html>").await;
     let path = format!("/api/v1/tenants/{mine}/connections");
-    let (_, created) = call(&app, "POST", &path, json!({"url": url, "bearer": {"token": "old"}})).await;
+    let (_, created) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": url, "bearer": {"token": "old"}}),
+    )
+    .await;
     let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
 
-    let (disconnected, _) = call(&app, "POST", &format!("{path}/{id}:disconnect"), Value::Null).await;
+    let (disconnected, _) = call(
+        &app,
+        "POST",
+        &format!("{path}/{id}:disconnect"),
+        Value::Null,
+    )
+    .await;
     let (_, while_disconnected) = call(&app, "GET", &path, Value::Null).await;
     let no_secret = connections(&pool).secret(mine, id).await;
-    let (reconnected, again) = call(&app, "PUT", &format!("{path}/{id}"), json!({"bearer": {"token": "new"}})).await;
+    let (reconnected, again) = call(
+        &app,
+        "PUT",
+        &format!("{path}/{id}"),
+        json!({"bearer": {"token": "new"}}),
+    )
+    .await;
     let (_, listed) = call(&app, "GET", &path, Value::Null).await;
 
     assert!(disconnected.is_success(), "{disconnected}");
-    assert_eq!((while_disconnected[0]["id"].clone(), while_disconnected[0]["connected"].clone()), (json!(id), json!(false)));
-    assert!(no_secret.is_err(), "a disconnected connection is not called");
+    assert_eq!(
+        (
+            while_disconnected[0]["id"].clone(),
+            while_disconnected[0]["connected"].clone()
+        ),
+        (json!(id), json!(false))
+    );
+    assert!(
+        no_secret.is_err(),
+        "a disconnected connection is not called"
+    );
     assert_eq!(reconnected, StatusCode::OK, "{again}");
-    assert_eq!((listed[0]["id"].clone(), listed[0]["connected"].clone()), (json!(id), json!(true)));
-    assert_eq!(connections(&pool).secret(mine, id).await.unwrap(), Secret::Bearer("new".into()));
+    assert_eq!(
+        (listed[0]["id"].clone(), listed[0]["connected"].clone()),
+        (json!(id), json!(true))
+    );
+    assert_eq!(
+        connections(&pool).secret(mine, id).await.unwrap(),
+        Secret::Bearer("new".into())
+    );
 }
 
 dual!(a_deleted_card_is_gone);
@@ -185,7 +362,13 @@ async fn a_deleted_card_is_gone(pool: Db) {
     let app = app(&pool, grants(mine));
     let url = site("<html></html>").await;
     let path = format!("/api/v1/tenants/{mine}/connections");
-    let (_, created) = call(&app, "POST", &path, json!({"url": url, "bearer": {"token": "t"}})).await;
+    let (_, created) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": url, "bearer": {"token": "t"}}),
+    )
+    .await;
     let id: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
 
     let (deleted, _) = call(&app, "DELETE", &format!("{path}/{id}"), Value::Null).await;
@@ -200,17 +383,42 @@ dual!(another_tenants_connection_is_not_found);
 async fn another_tenants_connection_is_not_found(pool: Db) {
     let (mine, other) = (tenant(&pool).await, tenant(&pool).await);
     let url = site("<html></html>").await;
-    let (_, created) = call(&app(&pool, grants(mine)), "POST", &format!("/api/v1/tenants/{mine}/connections"), json!({"url": url, "bearer": {"token": "t"}})).await;
+    let (_, created) = call(
+        &app(&pool, grants(mine)),
+        "POST",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        json!({"url": url, "bearer": {"token": "t"}}),
+    )
+    .await;
     let id = created["id"].as_str().unwrap();
     let theirs = app(&pool, grants(other));
     let path = format!("/api/v1/tenants/{other}/connections/{id}");
 
     let (disconnect, _) = call(&theirs, "POST", &format!("{path}:disconnect"), Value::Null).await;
-    let (reconnect, _) = call(&theirs, "PUT", &path, json!({"bearer": {"token": "stolen"}})).await;
+    let (reconnect, _) = call(
+        &theirs,
+        "PUT",
+        &path,
+        json!({"bearer": {"token": "stolen"}}),
+    )
+    .await;
     let (delete, _) = call(&theirs, "DELETE", &path, Value::Null).await;
 
-    assert_eq!((disconnect, reconnect, delete), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
-    assert_eq!(connections(&pool).secret(mine, id.parse().unwrap()).await.unwrap(), Secret::Bearer("t".into()));
+    assert_eq!(
+        (disconnect, reconnect, delete),
+        (
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND,
+            StatusCode::NOT_FOUND
+        )
+    );
+    assert_eq!(
+        connections(&pool)
+            .secret(mine, id.parse().unwrap())
+            .await
+            .unwrap(),
+        Secret::Bearer("t".into())
+    );
 }
 
 dual!(a_body_without_an_http_url_or_one_credential_is_refused);
@@ -228,7 +436,10 @@ async fn a_body_without_an_http_url_or_one_credential_is_refused(pool: Db) {
 
     for body in bodies {
         let (status, answer) = call(&app, "POST", &path, body.clone()).await;
-        assert!(status.is_client_error(), "{body} answered {status} {answer}");
+        assert!(
+            status.is_client_error(),
+            "{body} answered {status} {answer}"
+        );
     }
     let (_, listed) = call(&app, "GET", &path, Value::Null).await;
     assert_eq!(listed, json!([]));
@@ -239,10 +450,25 @@ async fn the_routes_need_the_tenants_grant(pool: Db) {
     let (mine, other) = (tenant(&pool).await, tenant(&pool).await);
     let app = app(&pool, grants(other));
 
-    let (listing, _) = call(&app, "GET", &format!("/api/v1/tenants/{mine}/connections"), Value::Null).await;
-    let (creating, _) = call(&app, "POST", &format!("/api/v1/tenants/{mine}/connections"), json!({"url": "https://example.com", "bearer": {"token": "t"}})).await;
+    let (listing, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        Value::Null,
+    )
+    .await;
+    let (creating, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/tenants/{mine}/connections"),
+        json!({"url": "https://example.com", "bearer": {"token": "t"}}),
+    )
+    .await;
 
-    assert_eq!((listing, creating), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+    assert_eq!(
+        (listing, creating),
+        (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
+    );
 }
 
 dual!(an_expired_oauth_token_is_refreshed_before_it_is_used);
@@ -250,8 +476,17 @@ async fn an_expired_oauth_token_is_refreshed_before_it_is_used(pool: Db) {
     let mine = tenant(&pool).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let token = || async { axum::Json(json!({"access_token": "fresh", "token_type": "bearer", "expires_in": 3600})) };
-    tokio::spawn(async move { axum::serve(listener, Router::new().route("/token", axum::routing::post(token))).await.unwrap() });
+    let token = || async {
+        axum::Json(json!({"access_token": "fresh", "token_type": "bearer", "expires_in": 3600}))
+    };
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route("/token", axum::routing::post(token)),
+        )
+        .await
+        .unwrap()
+    });
     let mut google = megh::OAuthProviderConfig::google("client-id", Some("secret".into()));
     google.token_url = format!("{base}/token");
     let id: Uuid = Db::query_scalar(
@@ -263,9 +498,13 @@ async fn an_expired_oauth_token_is_refreshed_before_it_is_used(pool: Db) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let connections = Connections::new(pool.clone()).with_providers(std::sync::Arc::new([("google".to_string(), google)].into()));
+    let connections = Connections::new(pool.clone())
+        .with_providers(std::sync::Arc::new([("google".to_string(), google)].into()));
 
-    assert_eq!(connections.secret(mine, id).await.unwrap(), Secret::Bearer("fresh".into()));
+    assert_eq!(
+        connections.secret(mine, id).await.unwrap(),
+        Secret::Bearer("fresh".into())
+    );
 }
 
 dual!(a_connections_spec_url_is_kept_and_shown);
@@ -276,14 +515,36 @@ async fn a_connections_spec_url_is_kept_and_shown(pool: Db) {
     let path = format!("/api/v1/tenants/{mine}/connections");
 
     let (_, with_spec) = call(&app, "POST", &path, json!({"url": format!("{url}/v3"), "spec_url": format!("{url}/openapi.json"), "bearer": {"token": "t"}})).await;
-    let (_, without) = call(&app, "POST", &path, json!({"url": format!("{url}/v4"), "bearer": {"token": "t"}})).await;
+    let (_, without) = call(
+        &app,
+        "POST",
+        &path,
+        json!({"url": format!("{url}/v4"), "bearer": {"token": "t"}}),
+    )
+    .await;
     let id = with_spec["id"].as_str().unwrap();
-    call(&app, "POST", &format!("{path}/{id}:disconnect"), Value::Null).await;
-    let (_, again) = call(&app, "PUT", &format!("{path}/{id}"), json!({"bearer": {"token": "new"}})).await;
+    call(
+        &app,
+        "POST",
+        &format!("{path}/{id}:disconnect"),
+        Value::Null,
+    )
+    .await;
+    let (_, again) = call(
+        &app,
+        "PUT",
+        &format!("{path}/{id}"),
+        json!({"bearer": {"token": "new"}}),
+    )
+    .await;
 
     assert_eq!(with_spec["spec_url"], json!(format!("{url}/openapi.json")));
     assert_eq!(without["spec_url"], Value::Null);
-    assert_eq!(again["spec_url"], json!(format!("{url}/openapi.json")), "a reconnect keeps it");
+    assert_eq!(
+        again["spec_url"],
+        json!(format!("{url}/openapi.json")),
+        "a reconnect keeps it"
+    );
 }
 
 dual!(a_spec_url_that_is_not_http_is_refused);
@@ -293,8 +554,18 @@ async fn a_spec_url_that_is_not_http_is_refused(pool: Db) {
     let path = format!("/api/v1/tenants/{mine}/connections");
 
     for spec_url in ["", "not a url", "file:///etc/passwd"] {
-        let (status, answer) = call(&app, "POST", &path, json!({"url": "https://example.com", "spec_url": spec_url, "bearer": {"token": "t"}})).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{spec_url:?} answered {answer}");
+        let (status, answer) = call(
+            &app,
+            "POST",
+            &path,
+            json!({"url": "https://example.com", "spec_url": spec_url, "bearer": {"token": "t"}}),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{spec_url:?} answered {answer}"
+        );
     }
     let (_, listed) = call(&app, "GET", &path, Value::Null).await;
     assert_eq!(listed, json!([]));

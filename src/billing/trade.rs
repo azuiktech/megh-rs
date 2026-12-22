@@ -6,19 +6,19 @@
 
 use std::sync::Arc;
 
+use crate::{Db, On};
+use axum::Extension;
 use axum::extract::State;
 use axum::routing::post;
-use axum::Extension;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use crate::{Db, On};
 use uuid::Uuid;
 use validator::Validate;
 
-use super::draft::{ensure_draft, refuse_changes, Document, Lock};
+use super::draft::{Document, Lock, ensure_draft, refuse_changes};
 use super::history;
 use super::ids::{self, Formats, Ids, Numbered};
 use super::lifecycle;
@@ -28,7 +28,9 @@ use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, Li
 use crate::booking::value::{Address, Attributes, Name};
 
 /// What the trade is called now. The stage moves forward only; a paid invoice becomes a receipt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, sqlx::Type, ToSchema,
+)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -157,12 +159,18 @@ pub struct Trade {
 impl Trade {
     /// The owner's side: the party that is the tenant itself.
     pub fn owner_side(&self) -> Side {
-        if self.buyer_kind == PartyKind::Tenant && self.buyer_id == self.tenant_id { Side::Buyer } else { Side::Seller }
+        if self.buyer_kind == PartyKind::Tenant && self.buyer_id == self.tenant_id {
+            Side::Buyer
+        } else {
+            Side::Seller
+        }
     }
 
     /// The side whose move it is: the side that did not send it last, or the owner before the first send.
     pub fn mover(&self) -> Side {
-        self.sent_by.map(Side::other).unwrap_or_else(|| self.owner_side())
+        self.sent_by
+            .map(Side::other)
+            .unwrap_or_else(|| self.owner_side())
     }
 
     /// The party on `side`.
@@ -177,7 +185,9 @@ impl Trade {
 impl Document for Trade {
     /// The move is the other party's, and the other party is a tenant, who writes for itself.
     fn held(p: &str) -> String {
-        let owner = format!("(CASE WHEN {p}buyer_kind = 'tenant' AND {p}buyer_id = {p}tenant_id THEN 'buyer' ELSE 'seller' END)");
+        let owner = format!(
+            "(CASE WHEN {p}buyer_kind = 'tenant' AND {p}buyer_id = {p}tenant_id THEN 'buyer' ELSE 'seller' END)"
+        );
         format!(
             "(COALESCE(CASE {p}sent_by WHEN 'buyer' THEN 'seller' WHEN 'seller' THEN 'buyer' END, {owner}) <> {owner} \
              AND (CASE {owner} WHEN 'buyer' THEN {p}seller_kind ELSE {p}buyer_kind END) = 'tenant')"
@@ -189,10 +199,19 @@ impl Document for Trade {
 fn check(trade: &Trade) -> ApiResult<()> {
     let bad = |message: &str| Err(ApiError::BadRequest(message.into()));
     match trade {
-        Trade { status, .. } if *status != TradeStatus::Draft => bad("a trade is a draft until it is sent"),
-        Trade { number: Some(_), .. } => bad("the number is made when the trade is first sent"),
-        Trade { sent_by: Some(_), .. } => bad("sent_by is set when the trade is sent"),
-        Trade { stage: Stage::Receipt, .. } => bad("a trade becomes a receipt when it is paid"),
+        Trade { status, .. } if *status != TradeStatus::Draft => {
+            bad("a trade is a draft until it is sent")
+        }
+        Trade {
+            number: Some(_), ..
+        } => bad("the number is made when the trade is first sent"),
+        Trade {
+            sent_by: Some(_), ..
+        } => bad("sent_by is set when the trade is sent"),
+        Trade {
+            stage: Stage::Receipt,
+            ..
+        } => bad("a trade becomes a receipt when it is paid"),
         _ => Ok(()),
     }
 }
@@ -201,10 +220,17 @@ fn check(trade: &Trade) -> ApiResult<()> {
 /// tenant (400 otherwise).
 async fn ensure_party(db: impl Into<On<'_>>, trade: &Trade) -> ApiResult<()> {
     let own = |id: Uuid, kind: PartyKind| kind == PartyKind::Tenant && id == trade.tenant_id;
-    let (other_id, other_kind) = match (own(trade.buyer_id, trade.buyer_kind), own(trade.seller_id, trade.seller_kind)) {
+    let (other_id, other_kind) = match (
+        own(trade.buyer_id, trade.buyer_kind),
+        own(trade.seller_id, trade.seller_kind),
+    ) {
         (true, false) => (trade.seller_id, trade.seller_kind),
         (false, true) => (trade.buyer_id, trade.buyer_kind),
-        _ => return Err(ApiError::BadRequest("the tenant is either the buyer or the seller".into())),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "the tenant is either the buyer or the seller".into(),
+            ));
+        }
     };
     let query = "SELECT CASE WHEN $3 = 'client' \
                  THEN EXISTS (SELECT 1 FROM clients WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL) \
@@ -215,7 +241,9 @@ async fn ensure_party(db: impl Into<On<'_>>, trade: &Trade) -> ApiResult<()> {
         .bind(other_kind)
         .fetch_one(db)
         .await?;
-    found.then_some(()).ok_or_else(|| ApiError::BadRequest("the other party is not a client of the tenant or a tenant".into()))
+    found.then_some(()).ok_or_else(|| {
+        ApiError::BadRequest("the other party is not a client of the tenant or a tenant".into())
+    })
 }
 
 /// The custom methods: `:send` (or `:open`) a draft; `:revise`, `:accept` or `:decline` a sent trade; `:void` it.
@@ -267,7 +295,11 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Trade)), (status = 400), (status = 404), (status = 409)),
 )]
-pub(crate) async fn act(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(action): Input<Action>) -> ApiResult<Trade> {
+pub(crate) async fn act(
+    State(ctx): State<AppContext>,
+    Extension(formats): Extension<Formats>,
+    Input(action): Input<Action>,
+) -> ApiResult<Trade> {
     match action.verb {
         Verb::Send => lifecycle::send(&ctx.pool, &formats, &action.key).await,
         Verb::Void => lifecycle::void(&ctx.pool, &action.key).await,
@@ -287,7 +319,10 @@ pub(crate) async fn act(State(ctx): State<AppContext>, Extension(formats): Exten
     ),
     responses((status = 200, body = inline(Page<Trade>))),
 )]
-pub(crate) async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<Trade>> {
+pub(crate) async fn list(
+    State(ctx): State<AppContext>,
+    Input(request): Input<ListRequest>,
+) -> ApiResult<Page<Trade>> {
     crud::list(&ctx.pool, &request).await
 }
 
@@ -310,13 +345,35 @@ pub(crate) async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -
     request_body = Trade,
     responses((status = 200, body = inline(Trade)), (status = 400), (status = 409)),
 )]
-pub(crate) async fn create(State(ctx): State<AppContext>, formats: Option<Extension<Formats>>, Input(data): Input<Trade>) -> ApiResult<Trade> {
+pub(crate) async fn create(
+    State(ctx): State<AppContext>,
+    formats: Option<Extension<Formats>>,
+    Input(data): Input<Trade>,
+) -> ApiResult<Trade> {
     check(&data)?;
-    let drafts = formats.map_or_else(|| Arc::new(ids::drafts()) as Arc<dyn Ids + Send + Sync>, |Extension(formats)| formats.draft);
+    let drafts = formats.map_or_else(
+        || Arc::new(ids::drafts()) as Arc<dyn Ids + Send + Sync>,
+        |Extension(formats)| formats.draft,
+    );
     let mut transaction = ctx.pool.begin().await?;
     ensure_party(&mut transaction, &data).await?;
-    let draft_number = ids::issue(&mut transaction, data.tenant_id, Numbered::Draft, data.date, drafts.as_ref()).await?;
-    let created = crud::create(&mut transaction, Trade { draft_number: Some(draft_number), ..data }, None).await?;
+    let draft_number = ids::issue(
+        &mut transaction,
+        data.tenant_id,
+        Numbered::Draft,
+        data.date,
+        drafts.as_ref(),
+    )
+    .await?;
+    let created = crud::create(
+        &mut transaction,
+        Trade {
+            draft_number: Some(draft_number),
+            ..data
+        },
+        None,
+    )
+    .await?;
     history::trade(&mut transaction, created.tenant_id, created.id).await?;
     transaction.commit().await?;
     Ok(created)
@@ -333,10 +390,28 @@ pub(crate) async fn create(State(ctx): State<AppContext>, formats: Option<Extens
 async fn replace(State(ctx): State<AppContext>, Input(body): Input<Trade>) -> ApiResult<Trade> {
     let mut transaction = ctx.pool.begin().await?;
     ensure_draft::<Trade>(&mut transaction, body.tenant_id, body.id, Lock::Update).await?;
-    let current: Trade = crud::get(&mut transaction, &Key { tenant_id: body.tenant_id, id: body.id }).await?;
-    let kept = (body.status, body.stage, body.sent_by, &body.number) == (current.status, current.stage, current.sent_by, &current.number);
-    kept.then_some(()).ok_or_else(|| ApiError::BadRequest("only a verb changes the status, stage, sent_by or number".into()))?;
-    let body = Trade { draft_number: current.draft_number, ..body };
+    let current: Trade = crud::get(
+        &mut transaction,
+        &Key {
+            tenant_id: body.tenant_id,
+            id: body.id,
+        },
+    )
+    .await?;
+    let kept = (body.status, body.stage, body.sent_by, &body.number)
+        == (
+            current.status,
+            current.stage,
+            current.sent_by,
+            &current.number,
+        );
+    kept.then_some(()).ok_or_else(|| {
+        ApiError::BadRequest("only a verb changes the status, stage, sent_by or number".into())
+    })?;
+    let body = Trade {
+        draft_number: current.draft_number,
+        ..body
+    };
     ensure_party(&mut transaction, &body).await?;
     let replaced = crud::replace(&mut transaction, body, None).await?;
     history::trade(&mut transaction, replaced.tenant_id, replaced.id).await?;
@@ -355,8 +430,27 @@ async fn replace(State(ctx): State<AppContext>, Input(body): Input<Trade>) -> Ap
 )]
 async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Trade> {
     let mut transaction = ctx.pool.begin().await?;
-    ensure_draft::<Trade>(&mut transaction, body.key.tenant_id, body.key.id, Lock::Update).await?;
-    refuse_changes(&body, &["status", "stage", "sent_by", "number", "draft_number", "buyer_id", "buyer_kind", "seller_id", "seller_kind"])?;
+    ensure_draft::<Trade>(
+        &mut transaction,
+        body.key.tenant_id,
+        body.key.id,
+        Lock::Update,
+    )
+    .await?;
+    refuse_changes(
+        &body,
+        &[
+            "status",
+            "stage",
+            "sent_by",
+            "number",
+            "draft_number",
+            "buyer_id",
+            "buyer_kind",
+            "seller_id",
+            "seller_kind",
+        ],
+    )?;
     let patched: Trade = crud::patch(&mut transaction, body, None).await?;
     history::trade(&mut transaction, patched.tenant_id, patched.id).await?;
     transaction.commit().await?;

@@ -12,8 +12,20 @@ pub type Attributes = serde_json::Map<String, serde_json::Value>;
 #[nutype(
     sanitize(trim),
     validate(not_empty, len_char_max = 255),
-    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display, TryFrom, Into, Serialize, Deserialize),
-    derive_unchecked(sqlx::Type, utoipa::ToSchema),
+    derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Hash,
+        AsRef,
+        Display,
+        TryFrom,
+        Into,
+        Serialize,
+        Deserialize
+    ),
+    derive_unchecked(sqlx::Type, utoipa::ToSchema)
 )]
 #[sqlx(transparent)]
 pub struct Name(String);
@@ -42,8 +54,19 @@ pub struct Email(String);
 #[nutype(
     validate(greater_or_equal = 1),
     default = 1,
-    derive(Debug, Clone, Copy, PartialEq, Eq, Default, TryFrom, Into, Serialize, Deserialize),
-    derive_unchecked(sqlx::Type),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Default,
+        TryFrom,
+        Into,
+        Serialize,
+        Deserialize
+    ),
+    derive_unchecked(sqlx::Type)
 )]
 #[sqlx(transparent)]
 pub struct Capacity(i32);
@@ -52,14 +75,24 @@ pub struct Capacity(i32);
 #[nutype(
     validate(greater_or_equal = 0),
     default = 0,
-    derive(Debug, Clone, Copy, PartialEq, Eq, Default, TryFrom, Into, Serialize, Deserialize),
-    derive_unchecked(sqlx::Type),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        Default,
+        TryFrom,
+        Into,
+        Serialize,
+        Deserialize
+    ),
+    derive_unchecked(sqlx::Type)
 )]
 #[sqlx(transparent)]
 pub struct Waitlist(i32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[derive(sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -70,9 +103,7 @@ pub enum Gender {
     Unknown,
 }
 
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Address {
     pub line_1: Name,
     pub line_2: Option<Name>,
@@ -85,9 +116,9 @@ pub struct Address {
 
 /// Columns of a person's contact, flattened into the table of the entity that has them.
 #[crate::entity(keys = [])]
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[derive(sqlx::FromRow)]
-#[derive(utoipa::ToSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, sqlx::FromRow, utoipa::ToSchema,
+)]
 pub struct Contact {
     pub email: Option<Email>,
     pub home_phone: Option<Phone>,
@@ -102,4 +133,3 @@ pub struct Person {
     pub gender: Gender,
     pub birth_date: NaiveDate,
 }
-

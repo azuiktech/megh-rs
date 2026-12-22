@@ -7,10 +7,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::{Extension, Router};
+use megh::Db;
 use megh::auth::rest::AppContext;
 use megh::{Grant, authorizer};
 use serde_json::{Value, json};
-use megh::Db;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -129,14 +129,27 @@ async fn client_with_gender_birth_date_and_address(pool: Db) {
     .await;
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(
-        (moved["address"]["city"].clone(), moved["address"]["line_1"].clone()),
+        (
+            moved["address"]["city"].clone(),
+            moved["address"]["line_1"].clone()
+        ),
         (json!("Oakland"), json!("1 Main")),
         "the address column is replaced"
     );
-    let (status, cleared) = call(&app, "PATCH", &item, json!({"address": null, "birth_date": null, "gender": null})).await;
+    let (status, cleared) = call(
+        &app,
+        "PATCH",
+        &item,
+        json!({"address": null, "birth_date": null, "gender": null}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{cleared}");
     assert_eq!(
-        (cleared["address"].clone(), cleared["birth_date"].clone(), cleared["gender"].clone()),
+        (
+            cleared["address"].clone(),
+            cleared["birth_date"].clone(),
+            cleared["gender"].clone()
+        ),
         (Value::Null, Value::Null, json!("unknown"))
     );
     assert_eq!(

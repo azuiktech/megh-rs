@@ -213,6 +213,16 @@ describe('the avatar, time and read mark of a message', () => {
     expect(around(chat, 'x1')).toContain('✓✓');
     expect(around(chat, 'x3')).not.toContain('✓✓');
   });
+
+  it('gives no mark to a message that has none, as one posted from a browser', async () => {
+    const chat = await open();
+    hear(message('x1', 'client', text('s1', 'one')));
+    hear(message('x2', 'client', text('s2', 'two'), { mark: '✓' }));
+    await vi.waitFor(() => expect(around(chat, 'x2')).toContain('✓'));
+    hear({ kind: 'event', from: { member: 'm1' }, to: { client: 'c1' }, signal: { read: 'x2' }, mark: '✓✓' });
+    await vi.waitFor(() => expect(around(chat, 'x2')).toContain('✓✓'));
+    expect(around(chat, 'x1')).not.toContain('✓');
+  });
 });
 
 // ── Rules 3 and 4: one open surface, the closed ones frozen ─────────────────────────────────────────────────────────
@@ -306,6 +316,16 @@ describe('the open surface', () => {
     const used = await control(chat, 'x1', selector);
     hear(message('x2', 'member', text('s2', 'Never mind')));
     await vi.waitFor(() => expect(inert(used)).toBe(true));
+  });
+
+  it('once closed leaves its Attachment unusable', async () => {
+    const chat = await open();
+    const field = [{ id: 'root', component: 'Attachment', label: 'Photo', value: { '@path': '/files' } }];
+    hear(message('x1', 'member', surface('s1', field, { dataModel: { files: [] }, catalogId: 'azuik.com:megh' })));
+    const chooser = await control(chat, 'x1', 'input[type="file"]');
+    expect(inert(chooser)).toBe(false);
+    hear(message('x2', 'member', text('s2', 'Never mind')));
+    await vi.waitFor(() => expect(inert(chooser)).toBe(true));
   });
 
   it('once closed stays on screen with the values it held', async () => {
@@ -459,6 +479,31 @@ describe('a broken surface whose error is in the thread', () => {
     hear(message('x1', 'member', broken('s1')));
     hear(message('x2', 'client', answered));
     hear(message('x3', 'member', broken('s2')));
+
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(sent.map(posted => posted.body.error?.surfaceId)).toEqual(['s2']);
+  });
+});
+
+describe('a broken message whose error has an empty surfaceId', () => {
+  it('is not answered again after a reload', async () => {
+    // a2ui's error names no surface, `surfaceId: ''`, for a message that carries no id
+    const nameless = [{ version: '1.0', createSurface: { catalogId: basic, components: [] } }];
+    await open();
+    hear(message('x1', 'member', nameless));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const answered = sent[0].body;
+    expect(answered.error?.surfaceId).toBe('');
+
+    // reload: the history holds the broken message, the error sent for it, and a broken one not yet answered
+    document.body.innerHTML = '';
+    FakeSource.last = undefined;
+    sent = [];
+    await open();
+    hear(message('x1', 'member', nameless));
+    hear(message('x2', 'client', answered));
+    hear(message('x3', 'member', surface('s2', [{ id: 'root', component: 'Hologram' }])));
 
     await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
     await new Promise(resolve => setTimeout(resolve, 300));

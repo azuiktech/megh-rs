@@ -8,6 +8,7 @@ import { v7 } from 'uuid';
 import { z } from 'zod';
 import { CLOSED, chatCatalog, postback } from './freeze';
 import { meghCatalog } from './index';
+import { addLook } from './look';
 import { Refusals, type Errors } from './refusals';
 import { entryOf, marked, opened, reacted, side, without, type Avatar, type Entry } from './thread';
 
@@ -58,6 +59,7 @@ export class ChatElement extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    addLook();
     void this.#connect();
   }
 
@@ -221,7 +223,7 @@ export class ChatElement extends LitElement {
     return html`<li data-from=${entry.from} data-message=${entry.message}>
       ${entry.avatar ? picture(entry.avatar) : nothing}
       ${this.#quote(entry)}
-      ${entry.surfaces.map(id => html`<a2ui-surface .surface=${this.#processor?.model.getSurface(id)}></a2ui-surface>`)}
+      ${entry.surfaces.map(id => html`<a2ui-surface ?data-closed=${!this.open.includes(id)} .surface=${this.#processor?.model.getSurface(id)}></a2ui-surface>`)}
       ${entry.tap ? html`<p class="tap">${entry.tap}</p>` : nothing}
       ${entry.time ? html`<small class="time">${entry.time}</small>` : nothing}
       ${entry.mark ? html`<small class="mark">${entry.mark}</small>` : nothing}
@@ -236,7 +238,7 @@ export class ChatElement extends LitElement {
       return surface !== undefined && blocks(surface);
     });
     return html`<form @submit=${this.#submit}>
-      <textarea name="text" aria-label="Message" ?disabled=${off} @input=${this.#input} @blur=${this.#stopped}></textarea>
+      <textarea name="text" rows="1" aria-label="Message" placeholder=${off ? 'Choose an option above' : nothing} ?disabled=${off} @input=${this.#input} @blur=${this.#stopped}></textarea>
       <button type="submit" ?disabled=${off}>Send</button>
     </form>`;
   }

@@ -401,7 +401,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 - [x] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
 - [x] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
 - [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
-- [ ] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
+- [x] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 

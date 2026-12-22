@@ -129,9 +129,11 @@ pub async fn upsert<T: Table>(db: impl Into<On<'_>>, data: T) -> ApiResult<T> {
         .map(|name| format!("\"{name}\" = excluded.\"{name}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let alive = T::SOFT_DELETE
-        .then(|| format!(" WHERE \"{}\".deleted_at IS NULL", T::TABLE_NAME))
-        .unwrap_or_default();
+    let alive = if T::SOFT_DELETE {
+        format!(" WHERE \"{}\".deleted_at IS NULL", T::TABLE_NAME)
+    } else {
+        String::new()
+    };
     let insert = format!(
         "INSERT INTO \"{}\" ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {sets}{alive} RETURNING {}",
         T::TABLE_NAME,
@@ -369,9 +371,11 @@ fn marks(count: usize) -> String {
 
 /// Rows that exist: not deleted, when the entity has a soft delete.
 fn live<T: Table>() -> Where {
-    T::SOFT_DELETE
-        .then(|| Where::new("deleted_at IS NULL", vec![]))
-        .unwrap_or_else(Where::all)
+    if T::SOFT_DELETE {
+        Where::new("deleted_at IS NULL", vec![])
+    } else {
+        Where::all()
+    }
 }
 
 /// The row of `key`, if it exists: (tenant, id), or the id alone for a table keyed by it.

@@ -22,9 +22,7 @@ pub fn request_grant(method: &str, matched_template: Option<&str>, uri_path: &st
     let is_parameterized = path
         .file_name()
         .and_then(|n| n.to_str())
-        .map_or(false, |s| {
-            s.starts_with(':') || (s.starts_with('{') && s.ends_with('}'))
-        });
+        .is_some_and(|s| s.starts_with(':') || (s.starts_with('{') && s.ends_with('}')));
 
     if is_parameterized {
         let uri = FilePath::new(uri_path);

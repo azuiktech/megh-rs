@@ -1022,9 +1022,8 @@ fn matches(fields: &Value, wanted: &Fields) -> bool {
 
 /// A wanted field that is not a column, or is `attributes` (matching attributes needs a GIN index, later).
 fn unknown_field<T: Table>(wanted: &[Fields]) -> Option<String> {
-    let is_field = |field: &str| {
-        field == "id" || (field != "attributes" && T::COLUMNS.iter().any(|column| *column == field))
-    };
+    let is_field =
+        |field: &str| field == "id" || (field != "attributes" && T::COLUMNS.contains(&field));
     wanted
         .iter()
         .flat_map(Map::keys)

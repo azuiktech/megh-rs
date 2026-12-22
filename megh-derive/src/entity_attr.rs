@@ -43,8 +43,9 @@ fn options(args: TokenStream) -> syn::Result<Options> {
                         "shared" => quote!(Shared),
                         "per_table" => quote!(PerTable),
                         _ => {
-                            return Err(meta
-                                .error("audit is `shared`, `per_table` or a table name in quotes"));
+                            return Err(meta.error(
+                                "audit is `shared`, `per_table` or a table name in quotes",
+                            ));
                         }
                     },
                 });
@@ -235,11 +236,10 @@ fn strip(item: &mut ItemStruct) {
     let is_ours =
         |attr: &syn::Attribute| attr.path().is_ident("table") || attr.path().is_ident("key");
     item.attrs.retain(|attr| !is_ours(attr));
-    match &mut item.fields {
-        Fields::Named(named) => named
+    if let Fields::Named(named) = &mut item.fields {
+        named
             .named
             .iter_mut()
-            .for_each(|field| field.attrs.retain(|attr| !is_ours(attr))),
-        _ => {}
+            .for_each(|field| field.attrs.retain(|attr| !is_ours(attr)));
     }
 }

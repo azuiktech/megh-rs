@@ -12,19 +12,18 @@ pub use oauth2::{
 };
 use oauth2::{EndpointMaybeSet, EndpointNotSet, EndpointSet, RevocationUrl};
 
-/// Lets a caller-configured `reqwest` client perform `oauth2` token requests.
-/// The client must not follow redirects (`redirect::Policy::none()`), as the `oauth2` crate requires.
-pub fn oauth_http_client(
-    client: reqwest::Client,
-) -> impl Fn(
-    oauth2::HttpRequest,
-) -> std::pin::Pin<
+/// The answer of one `oauth2` token request, once it arrives.
+type OauthResponse = std::pin::Pin<
     Box<
         dyn Future<Output = Result<oauth2::HttpResponse, oauth2::HttpClientError<reqwest::Error>>>
             + Send
             + Sync,
     >,
-> {
+>;
+
+/// Lets a caller-configured `reqwest` client perform `oauth2` token requests.
+/// The client must not follow redirects (`redirect::Policy::none()`), as the `oauth2` crate requires.
+pub fn oauth_http_client(client: reqwest::Client) -> impl Fn(oauth2::HttpRequest) -> OauthResponse {
     move |request| {
         let client = client.clone();
         Box::pin(async move {

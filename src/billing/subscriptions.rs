@@ -289,7 +289,7 @@ fn new_subscription(
     };
     Subscription {
         id: Uuid::now_v7(),
-        tenant_id: tenant_id,
+        tenant_id,
         plan_id: price.plan_id,
         price_id: price.id,
         status: trial.map_or(SubscriptionStatus::Active, |_| SubscriptionStatus::Trialing),

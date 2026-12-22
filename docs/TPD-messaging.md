@@ -382,7 +382,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 **Stored.** `messages` gains `avatar`, `time`, `mark`, `mark_read` and `metadata` in `0001_initial.sql`; an existing database is altered by hand.
 
 **Look.** `<megh-chat>` adds one default stylesheet to the page it is in (`<style data-megh-chat>`, once, however many chats). Every rule is under `:where()`, so any rule of the host's wins.
-- The other side's messages are bubbles on the left, the member's on the right; the time and read mark sit under the message; the typing box is a rounded bar.
+- The client's messages (the person using the chat) are bubbles on the right, the other side's on the left; the time and read mark sit under the message; the typing box is a rounded bar.
 - A closed surface's `a2ui-surface` carries `data-closed`; the open one does not. Under it the `--a2ui-*` variables make each field's value read as plain text and each button muted. A link button stays usable.
 - While the typing box is off (rule 5), its placeholder is "Choose an option above".
 

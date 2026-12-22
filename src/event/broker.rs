@@ -1,9 +1,9 @@
 //! Realtime pub/sub broker with transient replay and client management.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::{RwLock, mpsc};
 
 use super::history::{HistoryProvider, NoopHistoryProvider};
 use super::model::Event;
@@ -75,7 +75,11 @@ impl Broker {
     }
 
     /// Registers a new subscriber client opened by `owner` (`None` when anonymous) and returns its receiver channel.
-    pub async fn register(&self, client_id: &str, owner: Option<AccessToken>) -> mpsc::Receiver<Event> {
+    pub async fn register(
+        &self,
+        client_id: &str,
+        owner: Option<AccessToken>,
+    ) -> mpsc::Receiver<Event> {
         let (tx, rx) = mpsc::channel(self.buffer_size);
         let mut state = self.state.write().await;
         state.clients.insert(
@@ -96,7 +100,11 @@ impl Broker {
     }
 
     /// Subscribes a client to the topic patterns its owner may subscribe to; answers the client's patterns.
-    pub async fn subscribe(&self, client_id: &str, topics: &[Topic]) -> Result<Vec<Topic>, &'static str> {
+    pub async fn subscribe(
+        &self,
+        client_id: &str,
+        topics: &[Topic],
+    ) -> Result<Vec<Topic>, &'static str> {
         let mut state = self.state.write().await;
         let client = state.clients.get_mut(client_id).ok_or("client not found")?;
         for topic in topics {
@@ -110,7 +118,9 @@ impl Broker {
     /// Whether `caller` (`None` when anonymous) opened the client.
     pub async fn opened_by(&self, client_id: &str, caller: Option<&AccessToken>) -> bool {
         let state = self.state.read().await;
-        state.clients.get(client_id).is_some_and(|client| client.owner.as_ref().map(|owner| owner.sub) == caller.map(|token| token.sub))
+        state.clients.get(client_id).is_some_and(|client| {
+            client.owner.as_ref().map(|owner| owner.sub) == caller.map(|token| token.sub)
+        })
     }
 
     /// Broadcasts an event to all clients with matching subscription patterns, first dropping the clients whose stream

@@ -3,7 +3,7 @@
 //! (cents), half up, with `rusty_money`'s `Money::round`. The trade is the sum of its lines, so it adds up exactly.
 
 use rust_decimal::Decimal;
-use rusty_money::{iso, Money, MoneyError, Round};
+use rusty_money::{Money, MoneyError, Round, iso};
 
 use crate::money::to_micros;
 
@@ -26,7 +26,13 @@ pub enum TotalsError {
 }
 
 /// One line: the base after the discount, the tax on it, and their sum.
-pub fn line(currency: &Currency, quantity: Quantity, unit_price: Micros, discount: Percent, taxes: &[Percent]) -> Result<Amounts, TotalsError> {
+pub fn line(
+    currency: &Currency,
+    quantity: Quantity,
+    unit_price: Micros,
+    discount: Percent,
+    taxes: &[Percent],
+) -> Result<Amounts, TotalsError> {
     let currency = iso::find(currency.as_ref()).ok_or(MoneyError::InvalidCurrency)?;
     let base = Decimal::new(i64::from(unit_price), 6)
         .checked_mul(Decimal::from(quantity))
@@ -35,10 +41,19 @@ pub fn line(currency: &Currency, quantity: Quantity, unit_price: Micros, discoun
         .ok_or(TotalsError::TooLarge)?;
     let sub_total = round(base, currency)?;
     let rate: Decimal = taxes.iter().copied().map(Decimal::from).sum();
-    let tax = Decimal::new(i64::from(sub_total), 6).checked_mul(rate).ok_or(TotalsError::TooLarge)? / Decimal::ONE_HUNDRED;
+    let tax = Decimal::new(i64::from(sub_total), 6)
+        .checked_mul(rate)
+        .ok_or(TotalsError::TooLarge)?
+        / Decimal::ONE_HUNDRED;
     let tax_total = round(tax, currency)?;
-    let total = i64::from(sub_total).checked_add(i64::from(tax_total)).ok_or(TotalsError::TooLarge)?;
-    Ok(Amounts { sub_total, tax_total, total: Micros::new(total) })
+    let total = i64::from(sub_total)
+        .checked_add(i64::from(tax_total))
+        .ok_or(TotalsError::TooLarge)?;
+    Ok(Amounts {
+        sub_total,
+        tax_total,
+        total: Micros::new(total),
+    })
 }
 
 /// The amount in the currency's minor unit, half up, as micros.
@@ -54,7 +69,15 @@ fn round(amount: Decimal, currency: &iso::Currency) -> Result<Micros, TotalsErro
 /// A trade: the sums of its lines; `TooLarge` when a sum does not fit.
 pub fn trade(lines: &[Amounts]) -> Result<Amounts, TotalsError> {
     let sum = |amount: fn(&Amounts) -> Micros| {
-        lines.iter().try_fold(0, |sum: i64, line| sum.checked_add(i64::from(amount(line)))).map(Micros::new).ok_or(TotalsError::TooLarge)
+        lines
+            .iter()
+            .try_fold(0, |sum: i64, line| sum.checked_add(i64::from(amount(line))))
+            .map(Micros::new)
+            .ok_or(TotalsError::TooLarge)
     };
-    Ok(Amounts { sub_total: sum(|line| line.sub_total)?, tax_total: sum(|line| line.tax_total)?, total: sum(|line| line.total)? })
+    Ok(Amounts {
+        sub_total: sum(|line| line.sub_total)?,
+        tax_total: sum(|line| line.tax_total)?,
+        total: sum(|line| line.total)?,
+    })
 }

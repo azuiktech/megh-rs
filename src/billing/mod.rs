@@ -8,18 +8,18 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::money::{from_micros, iso, Money, MoneyError};
 use crate::JsonText;
+use crate::money::{Money, MoneyError, from_micros, iso};
 
-pub mod value;
 pub mod balance;
 pub mod draft;
 pub mod history;
 pub mod ids;
 pub mod lifecycle;
-pub mod trade;
 pub mod payment;
+pub mod trade;
 pub mod trade_line;
+pub mod value;
 pub use api::{openapi, router};
 pub mod tax;
 pub mod totals;
@@ -100,8 +100,9 @@ pub enum AddOnType {
 
 /// What a tenant can subscribe to.
 #[crate::entity(table = "plans")]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema, sqlx::FromRow,
+)]
 pub struct Plan {
     /// The plan's id.
     pub id: Uuid,
@@ -131,8 +132,9 @@ pub struct Plan {
 
 /// One price of a plan: how often it is billed, what it costs and the seats it includes.
 #[crate::entity(table = "plan_prices")]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema, sqlx::FromRow,
+)]
 pub struct PlanPrice {
     /// The price's id.
     pub id: Uuid,
@@ -171,14 +173,17 @@ impl PlanPrice {
 
     /// The free trial a new subscription starts with, if any.
     pub fn trial(&self) -> Option<Duration> {
-        self.trial_duration.filter(|nanoseconds| *nanoseconds > 0).map(Duration::nanoseconds)
+        self.trial_duration
+            .filter(|nanoseconds| *nanoseconds > 0)
+            .map(Duration::nanoseconds)
     }
 }
 
 /// Something a subscription can add, billed every interval or once.
 #[crate::entity(table = "add_ons")]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema, sqlx::FromRow,
+)]
 pub struct AddOn {
     /// The add-on's id.
     pub id: Uuid,
@@ -215,8 +220,9 @@ impl AddOn {
 }
 
 #[crate::entity(table = "plan_add_ons", keys = ["plan_id", "add_on_id"])]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, validator::Validate)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, Eq, validator::Validate, sqlx::FromRow,
+)]
 pub struct PlanAddOn {
     pub plan_id: Uuid,
     pub add_on_id: Uuid,
@@ -224,8 +230,9 @@ pub struct PlanAddOn {
 
 /// A tenant's subscription to a plan at one of its prices.
 #[crate::entity(table = "subscriptions")]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema, sqlx::FromRow,
+)]
 pub struct Subscription {
     /// The subscription's id.
     pub id: Uuid,
@@ -261,8 +268,9 @@ pub struct Subscription {
 
 /// An add-on attached to a subscription.
 #[crate::entity(table = "subscription_items")]
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema)]
-#[derive(sqlx::FromRow)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, validator::Validate, ToSchema, sqlx::FromRow,
+)]
 pub struct SubscriptionItem {
     /// The item's id.
     pub id: Uuid,
@@ -278,6 +286,9 @@ pub struct SubscriptionItem {
     pub metadata: JsonText<serde_json::Value>,
 }
 
-fn money(micros: i64, currency: &Option<String>) -> Result<Money<'static, iso::Currency>, MoneyError> {
+fn money(
+    micros: i64,
+    currency: &Option<String>,
+) -> Result<Money<'static, iso::Currency>, MoneyError> {
     from_micros(micros, currency.as_deref().unwrap_or_default())
 }

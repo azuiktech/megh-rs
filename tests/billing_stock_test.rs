@@ -9,11 +9,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::{Extension, Router};
+use megh::Db;
 use megh::auth::rest::AppContext;
 use megh::billing::ids::{Formats, Middle, Numbering};
 use megh::{Grant, authorizer};
 use serde_json::{Value, json};
-use megh::Db;
 use tower::util::MapRequestLayer;
 use tower::{Layer, ServiceExt};
 use uuid::Uuid;
@@ -52,7 +52,8 @@ async fn hold(pool: &Db, tenant: Uuid, product: Uuid, on_hand: i32) {
 }
 
 async fn on_hand(pool: &Db, tenant: Uuid, product: Uuid) -> Option<String> {
-    Db::query_scalar("SELECT on_hand::text FROM stocks WHERE tenant_id = $1 AND product_id = $2").sqlite("SELECT on_hand FROM stocks WHERE tenant_id = $1 AND product_id = $2")
+    Db::query_scalar("SELECT on_hand::text FROM stocks WHERE tenant_id = $1 AND product_id = $2")
+        .sqlite("SELECT on_hand FROM stocks WHERE tenant_id = $1 AND product_id = $2")
         .bind(tenant)
         .bind(product)
         .fetch_optional(pool)

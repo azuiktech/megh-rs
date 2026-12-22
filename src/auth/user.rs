@@ -53,8 +53,9 @@ pub struct Registered {
 }
 
 /// Compared against when the user or password is missing, so every failure costs one bcrypt verification.
-static DUMMY_HASH: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| bcrypt::hash("", bcrypt::DEFAULT_COST).expect("bcrypt hashes the empty password"));
+static DUMMY_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    bcrypt::hash("", bcrypt::DEFAULT_COST).expect("bcrypt hashes the empty password")
+});
 
 /// The users of a database.
 pub struct UserRepo<'a> {
@@ -64,7 +65,10 @@ pub struct UserRepo<'a> {
 
 impl<'a> UserRepo<'a> {
     pub fn new(pool: &'a crate::Db) -> Self {
-        Self { pool, lifecycle: None }
+        Self {
+            pool,
+            lifecycle: None,
+        }
     }
 
     /// Runs `lifecycle` after each membership these users' changes commit.
@@ -90,12 +94,18 @@ impl<'a> UserRepo<'a> {
     }
 
     /// Finds a user by the identity of the provider that first created it.
-    pub async fn find_by_account(&self, provider: &str, account_id: &str) -> Result<Option<User>, sqlx::Error> {
-        crate::Db::query_as::<User>("SELECT * FROM users WHERE provider = $1 AND account_id = $2 AND deleted_at IS NULL")
-            .bind(provider.to_owned())
-            .bind(account_id.to_owned())
-            .fetch_optional(self.pool)
-            .await
+    pub async fn find_by_account(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<Option<User>, sqlx::Error> {
+        crate::Db::query_as::<User>(
+            "SELECT * FROM users WHERE provider = $1 AND account_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(provider.to_owned())
+        .bind(account_id.to_owned())
+        .fetch_optional(self.pool)
+        .await
     }
 
     /// Upserts user by email: one user across providers. A deleted user is left as it is and gives `RowNotFound`.
@@ -139,31 +149,50 @@ impl<'a> UserRepo<'a> {
             .bind(chrono::Utc::now())
             .execute(self.pool)
             .await?;
-        (updated.rows_affected() > 0).then_some(()).ok_or(PasswordError::UserNotFound)
+        (updated.rows_affected() > 0)
+            .then_some(())
+            .ok_or(PasswordError::UserNotFound)
     }
 
     /// The user with that email if the password matches, otherwise the reason it does not. megh-go stores an
     /// unset password as an empty string, which counts as no password.
-    pub async fn verify_password(&self, email: &str, password: &str) -> Result<User, PasswordError> {
-        let stored: Option<Option<String>> = crate::Db::query_scalar("SELECT password_hash FROM users WHERE email = $1 AND deleted_at IS NULL")
-            .postgres("SELECT password_hash FROM users WHERE email = $1::citext AND deleted_at IS NULL")
-            .bind(email.to_owned())
-            .fetch_optional(self.pool)
-            .await?;
-        let hash = stored.as_ref().and_then(|hash| hash.as_deref()).filter(|hash| !hash.is_empty());
+    pub async fn verify_password(
+        &self,
+        email: &str,
+        password: &str,
+    ) -> Result<User, PasswordError> {
+        let stored: Option<Option<String>> = crate::Db::query_scalar(
+            "SELECT password_hash FROM users WHERE email = $1 AND deleted_at IS NULL",
+        )
+        .postgres("SELECT password_hash FROM users WHERE email = $1::citext AND deleted_at IS NULL")
+        .bind(email.to_owned())
+        .fetch_optional(self.pool)
+        .await?;
+        let hash = stored
+            .as_ref()
+            .and_then(|hash| hash.as_deref())
+            .filter(|hash| !hash.is_empty());
         let matches = bcrypt::verify(password, hash.unwrap_or(DUMMY_HASH.as_str()))?;
         match (stored.is_some(), hash, matches) {
             (false, ..) => Err(PasswordError::UserNotFound),
             (_, None, _) => Err(PasswordError::NoPassword),
             (_, _, false) => Err(PasswordError::WrongPassword),
-            _ => self.find_by_email(email).await?.ok_or(PasswordError::UserNotFound),
+            _ => self
+                .find_by_email(email)
+                .await?
+                .ok_or(PasswordError::UserNotFound),
         }
     }
 
     /// A machine in `tenant_id` holding `grants`: a user (the client id as account id and email, the bcrypt of the secret
     /// as password) and its membership (no role), in one statement. As for any member, the grants must include
     /// `tenants:read:{tenant_id}` for the `authorizer` to let its token into the tenant's routes.
-    pub async fn register_machine(&self, tenant_id: Uuid, name: &str, grants: Vec<String>) -> Result<Registered, PasswordError> {
+    pub async fn register_machine(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+        grants: Vec<String>,
+    ) -> Result<Registered, PasswordError> {
         let client_id = Uuid::now_v7().to_string();
         let secret = oauth2::CsrfToken::new_random_len(32).secret().clone();
         let (user_id, now) = (Uuid::now_v7(), chrono::Utc::now());
@@ -192,23 +221,36 @@ impl<'a> UserRepo<'a> {
         .await?;
         transaction.commit().await?;
         let added = crate::tenant::Change::MemberAdded(member);
-        crate::tenant::lifecycle::notify(self.lifecycle, self.pool, added).await.map_err(PasswordError::Lifecycle)?;
+        crate::tenant::lifecycle::notify(self.lifecycle, self.pool, added)
+            .await
+            .map_err(PasswordError::Lifecycle)?;
         Ok(Registered { client_id, secret })
     }
 
     /// The tenant's machine member named `name`, registered with `grants` when the tenant has none of that name. An
     /// app signs its own calls as it with `JwtSession::issue`; the secret of a machine made here is never used.
-    pub async fn machine(&self, tenant_id: Uuid, name: &str, grants: Vec<String>) -> Result<crate::tenant::Member, PasswordError> {
+    pub async fn machine(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+        grants: Vec<String>,
+    ) -> Result<crate::tenant::Member, PasswordError> {
         match self.named_machine(tenant_id, name).await? {
             Some(member) => Ok(member),
             None => {
                 self.register_machine(tenant_id, name, grants).await?;
-                self.named_machine(tenant_id, name).await?.ok_or(PasswordError::UserNotFound)
+                self.named_machine(tenant_id, name)
+                    .await?
+                    .ok_or(PasswordError::UserNotFound)
             }
         }
     }
 
-    async fn named_machine(&self, tenant_id: Uuid, name: &str) -> Result<Option<crate::tenant::Member>, sqlx::Error> {
+    async fn named_machine(
+        &self,
+        tenant_id: Uuid,
+        name: &str,
+    ) -> Result<Option<crate::tenant::Member>, sqlx::Error> {
         crate::Db::query_as(
             "SELECT m.* FROM tenant_members m JOIN users u ON u.id = m.user_id
              WHERE m.tenant_id = $1 AND u.provider = $2 AND u.display_name = $3 AND u.deleted_at IS NULL
@@ -282,5 +324,4 @@ mod tests {
         assert!(json.contains("test@example.com"));
         assert!(json.contains("Test User"));
     }
-
 }

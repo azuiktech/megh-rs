@@ -8,10 +8,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::{Extension, Router};
+use megh::Db;
 use megh::auth::rest::AppContext;
 use megh::{Grant, authorizer};
 use serde_json::{Value, json};
-use megh::Db;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -54,7 +54,8 @@ async fn call(app: &Router, method: &str, uri: &str, body: Value) -> (StatusCode
 }
 
 async fn on_hand(pool: &Db, product: Uuid) -> String {
-    Db::query_scalar("SELECT on_hand::text FROM stocks WHERE product_id = $1").sqlite("SELECT on_hand FROM stocks WHERE product_id = $1")
+    Db::query_scalar("SELECT on_hand::text FROM stocks WHERE product_id = $1")
+        .sqlite("SELECT on_hand FROM stocks WHERE product_id = $1")
         .bind(product)
         .fetch_one(pool)
         .await

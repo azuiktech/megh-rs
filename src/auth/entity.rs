@@ -1,7 +1,6 @@
 //! What `#[entity]` generates for a struct: its table, its columns, and how each field is bound and read through its
 //! own `sqlx::Type`.
 
-
 pub use chrono::{DateTime, Utc};
 
 use serde::de::DeserializeOwned;
@@ -42,18 +41,30 @@ pub fn now() -> DateTime<Utc> {
 }
 
 /// `json` as the value of a field of type `T`.
-pub fn param<T: DeserializeOwned + Param<'static>>(json: &serde_json::Value) -> Result<Value, ColumnError> {
-    serde_json::from_value::<T>(json.clone()).map(|value| Box::new(value) as Value).map_err(|error| ColumnError::Invalid(error.to_string()))
+pub fn param<T: DeserializeOwned + Param<'static>>(
+    json: &serde_json::Value,
+) -> Result<Value, ColumnError> {
+    serde_json::from_value::<T>(json.clone())
+        .map(|value| Box::new(value) as Value)
+        .map_err(|error| ColumnError::Invalid(error.to_string()))
 }
 
 /// `json` as the value of a field of type `T` stored as JSON (`#[sqlx(json)]`): it must be a `T`.
-pub fn param_json<T: DeserializeOwned + Serialize + Send + 'static>(json: &serde_json::Value) -> Result<Value, ColumnError> {
-    serde_json::from_value::<T>(json.clone()).map(|value| Box::new(sqlx::types::Json(value)) as Value).map_err(|error| ColumnError::Invalid(error.to_string()))
+pub fn param_json<T: DeserializeOwned + Serialize + Send + 'static>(
+    json: &serde_json::Value,
+) -> Result<Value, ColumnError> {
+    serde_json::from_value::<T>(json.clone())
+        .map(|value| Box::new(sqlx::types::Json(value)) as Value)
+        .map_err(|error| ColumnError::Invalid(error.to_string()))
 }
 
 /// `json` as the value of a field of type `F` stored as `S` (`#[sqlx(try_from = "S")]`).
-pub fn param_from<F: DeserializeOwned, S: From<F> + Param<'static>>(json: &serde_json::Value) -> Result<Value, ColumnError> {
-    serde_json::from_value::<F>(json.clone()).map(|value| Box::new(S::from(value)) as Value).map_err(|error| ColumnError::Invalid(error.to_string()))
+pub fn param_from<F: DeserializeOwned, S: From<F> + Param<'static>>(
+    json: &serde_json::Value,
+) -> Result<Value, ColumnError> {
+    serde_json::from_value::<F>(json.clone())
+        .map(|value| Box::new(S::from(value)) as Value)
+        .map_err(|error| ColumnError::Invalid(error.to_string()))
 }
 
 /// A condition on rows: SQL with `?` placeholders (the text of each driver), and the values bound to them.
@@ -68,17 +79,28 @@ impl Where {
     /// A condition in standard SQL.
     pub fn new(text: impl Into<String>, params: Vec<Value>) -> Self {
         let text = text.into();
-        Where { standard: text.clone(), postgres: text.clone(), sqlite: text, params }
+        Where {
+            standard: text.clone(),
+            postgres: text.clone(),
+            sqlite: text,
+            params,
+        }
     }
 
     /// The text on PostgreSQL, where its SQL differs from the standard.
     pub fn postgres(self, text: impl Into<String>) -> Self {
-        Where { postgres: text.into(), ..self }
+        Where {
+            postgres: text.into(),
+            ..self
+        }
     }
 
     /// The text on SQLite, where its SQL differs from the standard.
     pub fn sqlite(self, text: impl Into<String>) -> Self {
-        Where { sqlite: text.into(), ..self }
+        Where {
+            sqlite: text.into(),
+            ..self
+        }
     }
 
     pub fn and(self, other: Where) -> Where {
@@ -97,7 +119,12 @@ impl Where {
     /// Rows not matching.
     pub fn not(self) -> Where {
         let wrap = |text: String| format!("NOT ({text})");
-        Where { standard: wrap(self.standard), postgres: wrap(self.postgres), sqlite: wrap(self.sqlite), params: self.params }
+        Where {
+            standard: wrap(self.standard),
+            postgres: wrap(self.postgres),
+            sqlite: wrap(self.sqlite),
+            params: self.params,
+        }
     }
 
     fn join(mut self, operator: &str, other: Where) -> Where {
@@ -147,14 +174,22 @@ macro_rules! json_text {
         }
 
         impl<'q, T: Serialize> sqlx::Encode<'q, $db> for JsonText<T> {
-            fn encode_by_ref(&self, buf: &mut <$db as sqlx::Database>::ArgumentBuffer<'q>) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+            fn encode_by_ref(
+                &self,
+                buf: &mut <$db as sqlx::Database>::ArgumentBuffer<'q>,
+            ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
                 <String as sqlx::Encode<'q, $db>>::encode(serde_json::to_string(&self.0)?, buf)
             }
         }
 
         impl<'r, T: DeserializeOwned + Default> sqlx::Decode<'r, $db> for JsonText<T> {
-            fn decode(value: <$db as sqlx::Database>::ValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
-                Ok(JsonText::try_from(Some(<String as sqlx::Decode<'r, $db>>::decode(value)?))?)
+            fn decode(
+                value: <$db as sqlx::Database>::ValueRef<'r>,
+            ) -> Result<Self, sqlx::error::BoxDynError> {
+                Ok(JsonText::try_from(Some(<String as sqlx::Decode<
+                    'r,
+                    $db,
+                >>::decode(value)?))?)
             }
         }
     };
@@ -167,8 +202,7 @@ json_text!(sqlx::Sqlite);
 
 /// A list stored as a PostgreSQL array, and as the text of a JSON array on SQLite: a `Vec<T>` field annotated
 /// `#[sqlx(try_from = "Array<T>")]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[derive(utoipa::ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
 pub struct Array<T>(pub Vec<T>);
 
@@ -210,9 +244,14 @@ impl<T: sqlx::postgres::PgHasArrayType> sqlx::Type<sqlx::Postgres> for Array<T> 
 #[cfg(feature = "postgres")]
 impl<'q, T> sqlx::Encode<'q, sqlx::Postgres> for Array<T>
 where
-    T: for<'a> sqlx::Encode<'a, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + sqlx::postgres::PgHasArrayType,
+    T: for<'a> sqlx::Encode<'a, sqlx::Postgres>
+        + sqlx::Type<sqlx::Postgres>
+        + sqlx::postgres::PgHasArrayType,
 {
-    fn encode_by_ref(&self, buf: &mut sqlx::postgres::PgArgumentBuffer) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+    fn encode_by_ref(
+        &self,
+        buf: &mut sqlx::postgres::PgArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <&[T] as sqlx::Encode<'q, sqlx::Postgres>>::encode(self.0.as_slice(), buf)
     }
 }
@@ -220,7 +259,9 @@ where
 #[cfg(feature = "postgres")]
 impl<'r, T> sqlx::Decode<'r, sqlx::Postgres> for Array<T>
 where
-    T: for<'a> sqlx::Decode<'a, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + sqlx::postgres::PgHasArrayType,
+    T: for<'a> sqlx::Decode<'a, sqlx::Postgres>
+        + sqlx::Type<sqlx::Postgres>
+        + sqlx::postgres::PgHasArrayType,
 {
     fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
         <Vec<T> as sqlx::Decode<'r, sqlx::Postgres>>::decode(value).map(Array)
@@ -239,7 +280,10 @@ impl<T> sqlx::Type<sqlx::Sqlite> for Array<T> {
 
 #[cfg(feature = "sqlite")]
 impl<'q, T: Serialize> sqlx::Encode<'q, sqlx::Sqlite> for Array<T> {
-    fn encode_by_ref(&self, buf: &mut Vec<sqlx::sqlite::SqliteArgumentValue<'q>>) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+    fn encode_by_ref(
+        &self,
+        buf: &mut Vec<sqlx::sqlite::SqliteArgumentValue<'q>>,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         <String as sqlx::Encode<'q, sqlx::Sqlite>>::encode(serde_json::to_string(&self.0)?, buf)
     }
 }
@@ -247,6 +291,9 @@ impl<'q, T: Serialize> sqlx::Encode<'q, sqlx::Sqlite> for Array<T> {
 #[cfg(feature = "sqlite")]
 impl<'r, T: DeserializeOwned> sqlx::Decode<'r, sqlx::Sqlite> for Array<T> {
     fn decode(value: sqlx::sqlite::SqliteValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
-        Ok(Array(serde_json::from_str(&<String as sqlx::Decode<'r, sqlx::Sqlite>>::decode(value)?)?))
+        Ok(Array(serde_json::from_str(&<String as sqlx::Decode<
+            'r,
+            sqlx::Sqlite,
+        >>::decode(value)?)?))
     }
 }

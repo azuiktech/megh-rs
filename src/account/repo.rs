@@ -1,9 +1,9 @@
 //! PostgreSQL repository for ConnectedAccount persistence.
 
-use itertools::multiunzip;
-use crate::{Db, Array};
 use super::encryption::Encryptor;
 use super::model::ConnectedAccount;
+use crate::{Array, Db};
+use itertools::multiunzip;
 
 /// Repository for `connected_accounts` table operations in PostgreSQL.
 pub struct ConnectedAccountRepo<'a> {
@@ -13,7 +13,10 @@ pub struct ConnectedAccountRepo<'a> {
 
 impl<'a> ConnectedAccountRepo<'a> {
     pub fn new(pool: &'a Db) -> Self {
-        Self { pool, encryptor: None }
+        Self {
+            pool,
+            encryptor: None,
+        }
     }
 
     /// Encrypts `access_token`/`refresh_token` before every write and decrypts them after every read.
@@ -23,9 +26,13 @@ impl<'a> ConnectedAccountRepo<'a> {
     }
 
     /// Fetches an account by exact compound primary key (account_id, provider).
-    pub async fn get(&self, account_id: &str, provider: &str) -> Result<Option<ConnectedAccount>, sqlx::Error> {
+    pub async fn get(
+        &self,
+        account_id: &str,
+        provider: &str,
+    ) -> Result<Option<ConnectedAccount>, sqlx::Error> {
         let account = Db::query_as::<ConnectedAccount>(
-            "SELECT * FROM connected_accounts WHERE account_id = $1 AND provider = $2"
+            "SELECT * FROM connected_accounts WHERE account_id = $1 AND provider = $2",
         )
         .bind(account_id)
         .bind(provider)
@@ -122,11 +129,24 @@ impl<'a> ConnectedAccountRepo<'a> {
     /// Encrypts the tokens that were stored before the encryptor was set: every token that does not decrypt is
     /// encrypted and saved. Run it once after turning encryption on; answers how many accounts changed.
     pub async fn encrypt_stored(&self) -> Result<u64, sqlx::Error> {
-        let stored = Db::query_as::<ConnectedAccount>("SELECT * FROM connected_accounts").fetch_all(self.pool).await?;
-        let plaintext = stored.into_iter().filter(|account| self.decrypted(account.clone()).is_err());
-        let encrypted = plaintext.map(|account| self.encrypted(account)).collect::<Result<Vec<_>, _>>()?;
+        let stored = Db::query_as::<ConnectedAccount>("SELECT * FROM connected_accounts")
+            .fetch_all(self.pool)
+            .await?;
+        let plaintext = stored
+            .into_iter()
+            .filter(|account| self.decrypted(account.clone()).is_err());
+        let encrypted = plaintext
+            .map(|account| self.encrypted(account))
+            .collect::<Result<Vec<_>, _>>()?;
         let (ids, providers, access, refresh): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) =
-            multiunzip(encrypted.into_iter().map(|account| (account.account_id, account.provider, account.access_token, account.refresh_token)));
+            multiunzip(encrypted.into_iter().map(|account| {
+                (
+                    account.account_id,
+                    account.provider,
+                    account.access_token,
+                    account.refresh_token,
+                )
+            }));
         let updated = Db::query(
             "UPDATE connected_accounts c SET access_token = u.access_token, refresh_token = u.refresh_token, updated_at = NOW() \
              FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS u(account_id, provider, access_token, refresh_token) \
@@ -150,7 +170,11 @@ impl<'a> ConnectedAccountRepo<'a> {
     fn encrypted(&self, mut account: ConnectedAccount) -> Result<ConnectedAccount, sqlx::Error> {
         if let Some(enc) = &self.encryptor {
             account.access_token = enc.encrypt(&account.access_token).map_err(crypto_error)?;
-            account.refresh_token = account.refresh_token.map(|t| enc.encrypt(&t)).transpose().map_err(crypto_error)?;
+            account.refresh_token = account
+                .refresh_token
+                .map(|t| enc.encrypt(&t))
+                .transpose()
+                .map_err(crypto_error)?;
         }
         Ok(account)
     }
@@ -158,7 +182,11 @@ impl<'a> ConnectedAccountRepo<'a> {
     fn decrypted(&self, mut account: ConnectedAccount) -> Result<ConnectedAccount, sqlx::Error> {
         if let Some(enc) = &self.encryptor {
             account.access_token = enc.decrypt(&account.access_token).map_err(crypto_error)?;
-            account.refresh_token = account.refresh_token.map(|t| enc.decrypt(&t)).transpose().map_err(crypto_error)?;
+            account.refresh_token = account
+                .refresh_token
+                .map(|t| enc.decrypt(&t))
+                .transpose()
+                .map_err(crypto_error)?;
         }
         Ok(account)
     }

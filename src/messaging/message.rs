@@ -1,30 +1,32 @@
 //! Messaging between a client and a member of one tenant: a message is stored, then published on the pair's topic;
 //! `on` and `on_event` listen on the broker; `History` lets a reconnecting browser catch up from the database.
 
+use crate::Db;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use futures_util::StreamExt;
-use futures_util::stream::BoxStream;
 use futures_util::future::{OptionFuture, ready};
+use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use crate::Db;
 use sqlx::types::Json as Column;
 use tokio_stream::wrappers::ReceiverStream;
+use tower_sessions::Session;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
-use tower_sessions::Session;
 use uuid::Uuid;
 use validator::Validate;
 
 use super::surface::{Frame, Surface};
 use crate::auth::AccessToken;
 use crate::auth::rest::{ApiError, AppContext, Input};
-use crate::event::{Broker, Event, HistoryError, HistoryFuture, HistoryOptions, HistoryProvider, Topic};
+use crate::event::{
+    Broker, Event, HistoryError, HistoryFuture, HistoryOptions, HistoryProvider, Topic,
+};
 
 /// Who talks: a member of the tenant (staff, a provider, an agent) or a client (a guest, a prospect, a client).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -137,7 +139,17 @@ impl Message {
     /// The text typed, when the body is a surface of one `Text`.
     pub fn text(&self) -> Option<String> {
         let parts = ["/createSurface/components", "/updateComponents/components"];
-        let components = self.body.as_array()?.iter().flat_map(|message| parts.iter().filter_map(|path| message.pointer(path)?.as_array()).flatten()).collect::<Vec<_>>();
+        let components = self
+            .body
+            .as_array()?
+            .iter()
+            .flat_map(|message| {
+                parts
+                    .iter()
+                    .filter_map(|path| message.pointer(path)?.as_array())
+                    .flatten()
+            })
+            .collect::<Vec<_>>();
         match components[..] {
             [only] if only["component"] == "Text" => only["text"].as_str().map(str::to_string),
             _ => None,
@@ -193,7 +205,9 @@ impl IntoResponse for MessagingError {
         match self {
             Self::NotAPair => (StatusCode::BAD_REQUEST, self.to_string()).into_response(),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()).into_response(),
-            Self::File(_) | Self::Session(_) | Self::Token(_) => (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response(),
+            Self::File(_) | Self::Session(_) | Self::Token(_) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()).into_response()
+            }
             Self::Database(error) => ApiError::Database(error).into_response(),
         }
     }
@@ -202,7 +216,11 @@ impl IntoResponse for MessagingError {
 /// The topic of a client and a member of a tenant; a missing side is any.
 fn topic(tenant_id: Uuid, client: Option<Uuid>, member: Option<Uuid>) -> Topic {
     let any = |id: Option<Uuid>| id.map_or("*".to_string(), |id| id.to_string());
-    Topic::new(format!("tenants/{tenant_id}/clients/{}/members/{}", any(client), any(member)))
+    Topic::new(format!(
+        "tenants/{tenant_id}/clients/{}/members/{}",
+        any(client),
+        any(member)
+    ))
 }
 
 /// The client, the member, and which of them sends.
@@ -234,10 +252,28 @@ impl Row {
             "member" => (member, client),
             _ => (client, member),
         };
-        let message = Message { id: self.id, from, to, body: self.body.0, reply_to: self.reply_to, reactions: self.reactions.0, created_at: self.created_at };
+        let message = Message {
+            id: self.id,
+            from,
+            to,
+            body: self.body.0,
+            reply_to: self.reply_to,
+            reactions: self.reactions.0,
+            created_at: self.created_at,
+        };
         let data = serde_json::to_value(Delivery::Message(message.clone())).unwrap_or_default();
-        let event = Event::new(topic(self.tenant_id, Some(self.client_id), Some(self.member_id)), data).with_id(self.id.to_string());
-        (message, Event { timestamp: self.created_at, ..event })
+        let event = Event::new(
+            topic(self.tenant_id, Some(self.client_id), Some(self.member_id)),
+            data,
+        )
+        .with_id(self.id.to_string());
+        (
+            message,
+            Event {
+                timestamp: self.created_at,
+                ..event
+            },
+        )
     }
 }
 
@@ -256,53 +292,117 @@ pub struct Messaging {
 impl Messaging {
     /// Messaging within one tenant: nothing it sends or hears belongs to another.
     pub fn new(pool: Db, broker: Broker, tenant_id: Uuid) -> Self {
-        Self { pool, broker, tenant_id, files_at: String::new(), avatar: None, timestamp: None, read_mark: None, greeting: None }
+        Self {
+            pool,
+            broker,
+            tenant_id,
+            files_at: String::new(),
+            avatar: None,
+            timestamp: None,
+            read_mark: None,
+            greeting: None,
+        }
     }
 
     /// The avatar shown beside each message, from the id of its sender.
     pub fn with_avatar(self, avatar: fn(Uuid) -> Avatar) -> Self {
-        Self { avatar: Some(avatar), ..self }
+        Self {
+            avatar: Some(avatar),
+            ..self
+        }
     }
 
     pub fn with_timestamp(self, format: TimeFormat) -> Self {
-        Self { timestamp: Some(format), ..self }
+        Self {
+            timestamp: Some(format),
+            ..self
+        }
     }
 
     pub fn with_read_mark(self, mark: ReadMark) -> Self {
-        Self { read_mark: Some(mark), ..self }
+        Self {
+            read_mark: Some(mark),
+            ..self
+        }
     }
 
     /// What a member listening with `on` sends a client that opens a chat with no history; stored only once the client
     /// answers.
     pub fn with_greeting(self, greeting: fn() -> Surface) -> Self {
-        Self { greeting: Some(greeting), ..self }
+        Self {
+            greeting: Some(greeting),
+            ..self
+        }
     }
 
     /// Where the routes are mounted (`https://app.example.com/api/v1`), so a file's `fileUri` loads from anywhere.
     pub fn with_files_at(self, base: &str) -> Self {
-        Self { files_at: base.trim_end_matches('/').to_string(), ..self }
+        Self {
+            files_at: base.trim_end_matches('/').to_string(),
+            ..self
+        }
     }
 
     /// Sends the surface, framed as configured, from one side of a client and a member to the other.
-    pub async fn send(&self, surface: Surface, from: Party, to: Party) -> Result<Message, MessagingError> {
+    pub async fn send(
+        &self,
+        surface: Surface,
+        from: Party,
+        to: Party,
+    ) -> Result<Message, MessagingError> {
         self.store(self.body(&surface, from), from, to, None).await
     }
 
     /// Sends the surface as a reply to `message`, from its recipient to its sender.
-    pub async fn reply(&self, surface: Surface, message: &Message) -> Result<Message, MessagingError> {
-        self.store(self.body(&surface, message.to), message.to, message.from, Some(message.id)).await
+    pub async fn reply(
+        &self,
+        surface: Surface,
+        message: &Message,
+    ) -> Result<Message, MessagingError> {
+        self.store(
+            self.body(&surface, message.to),
+            message.to,
+            message.from,
+            Some(message.id),
+        )
+        .await
     }
 
     /// Tells the other side something that is not a message; a read turns the read mark of what was read.
-    pub async fn send_event(&self, signal: Signal, from: Party, to: Party) -> Result<(), MessagingError> {
+    pub async fn send_event(
+        &self,
+        signal: Signal,
+        from: Party,
+        to: Party,
+    ) -> Result<(), MessagingError> {
         let (client, member, _) = pair(from, to)?;
         let updates = match &signal {
             Signal::Read(up_to) => self.read(client, member, from, *up_to).await?,
-            Signal::Reacted { message, emoji } => self.react(client, member, from, *message, emoji).await.map(|_| Vec::new())?,
-            Signal::Opened | Signal::TypingOn | Signal::TypingOff | Signal::ThinkingOn | Signal::ThinkingOff | Signal::Moved(_) | Signal::Custom(_) => Vec::new(),
+            Signal::Reacted { message, emoji } => self
+                .react(client, member, from, *message, emoji)
+                .await
+                .map(|_| Vec::new())?,
+            Signal::Opened
+            | Signal::TypingOn
+            | Signal::TypingOff
+            | Signal::ThinkingOn
+            | Signal::ThinkingOff
+            | Signal::Moved(_)
+            | Signal::Custom(_) => Vec::new(),
         };
-        let data = serde_json::to_value(Delivery::Event(Notice { from, to, signal, updates })).unwrap_or_default();
-        self.broker.publish(Event::new(topic(self.tenant_id, Some(client), Some(member)), data)).await;
+        let data = serde_json::to_value(Delivery::Event(Notice {
+            from,
+            to,
+            signal,
+            updates,
+        }))
+        .unwrap_or_default();
+        self.broker
+            .publish(Event::new(
+                topic(self.tenant_id, Some(client), Some(member)),
+                data,
+            ))
+            .await;
         Ok(())
     }
 
@@ -311,13 +411,15 @@ impl Messaging {
     pub fn on(&self, me: Party, listener: impl Fn(Message) + Send + 'static) {
         let messaging = self.clone();
         self.listen(me, move |deliveries| {
-            deliveries.then(move |delivery| messaging.clone().greeted(me, delivery)).for_each(move |delivery| {
-                match delivery {
-                    Delivery::Message(message) => listener(message),
-                    Delivery::Event(_) => (),
-                }
-                ready(())
-            })
+            deliveries
+                .then(move |delivery| messaging.clone().greeted(me, delivery))
+                .for_each(move |delivery| {
+                    match delivery {
+                        Delivery::Message(message) => listener(message),
+                        Delivery::Event(_) => (),
+                    }
+                    ready(())
+                })
         })
     }
 
@@ -337,7 +439,14 @@ impl Messaging {
     /// The delivery, after greeting the client it opened a chat with or storing the greeting its first answer follows.
     async fn greeted(self, me: Party, delivery: Delivery) -> Delivery {
         let done = match (self.greeting, &delivery) {
-            (Some(greeting), Delivery::Event(Notice { signal: Signal::Opened, from, .. })) => self.greet(greeting(), me, *from).await,
+            (
+                Some(greeting),
+                Delivery::Event(Notice {
+                    signal: Signal::Opened,
+                    from,
+                    ..
+                }),
+            ) => self.greet(greeting(), me, *from).await,
             (Some(greeting), Delivery::Message(message)) => self.welcome(greeting(), message).await,
             _ => Ok(()),
         };
@@ -346,11 +455,27 @@ impl Messaging {
     }
 
     /// Publishes the greeting, not stored, to a client with no history.
-    async fn greet(&self, greeting: Surface, me: Party, client: Party) -> Result<(), MessagingError> {
+    async fn greet(
+        &self,
+        greeting: Surface,
+        me: Party,
+        client: Party,
+    ) -> Result<(), MessagingError> {
         let (client_id, member_id, _) = pair(me, client)?;
         let fresh = self.count(client_id, member_id).await? == 0;
-        let message = Message { id: Uuid::now_v7(), from: me, to: client, body: self.body(&greeting, me), reply_to: None, reactions: Vec::new(), created_at: Utc::now() };
-        let event = Event::new(topic(self.tenant_id, Some(client_id), Some(member_id)), serde_json::to_value(Delivery::Message(message)).unwrap_or_default());
+        let message = Message {
+            id: Uuid::now_v7(),
+            from: me,
+            to: client,
+            body: self.body(&greeting, me),
+            reply_to: None,
+            reactions: Vec::new(),
+            created_at: Utc::now(),
+        };
+        let event = Event::new(
+            topic(self.tenant_id, Some(client_id), Some(member_id)),
+            serde_json::to_value(Delivery::Message(message)).unwrap_or_default(),
+        );
         OptionFuture::from(fresh.then(|| self.broker.publish(event))).await;
         Ok(())
     }
@@ -359,9 +484,22 @@ impl Messaging {
     async fn welcome(&self, greeting: Surface, answer: &Message) -> Result<(), MessagingError> {
         let (client_id, member_id, _) = pair(answer.from, answer.to)?;
         let before = answer.created_at - chrono::Duration::milliseconds(1);
-        let id = Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, before.timestamp() as u64, before.timestamp_subsec_nanos()));
+        let id = Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            before.timestamp() as u64,
+            before.timestamp_subsec_nanos(),
+        ));
         match self.count(client_id, member_id).await? {
-            1 => self.insert(self.body(&greeting, answer.to), (answer.to, answer.from), None, id, before).await.map(drop),
+            1 => self
+                .insert(
+                    self.body(&greeting, answer.to),
+                    (answer.to, answer.from),
+                    None,
+                    id,
+                    before,
+                )
+                .await
+                .map(drop),
             _ => Ok(()),
         }
     }
@@ -382,19 +520,40 @@ impl Messaging {
     fn frame(&self, sender: Uuid) -> Frame {
         Frame {
             avatar: self.avatar.map(|avatar| avatar_component(avatar(sender))),
-            time: self.timestamp.map(|format| Utc::now().format(format.0).to_string()),
-            mark: self.read_mark.as_ref().map(|mark| (mark.sent.value(), mark.read.value())),
+            time: self
+                .timestamp
+                .map(|format| Utc::now().format(format.0).to_string()),
+            mark: self
+                .read_mark
+                .as_ref()
+                .map(|mark| (mark.sent.value(), mark.read.value())),
         }
     }
 
-    async fn store(&self, body: Value, from: Party, to: Party, reply_to: Option<Uuid>) -> Result<Message, MessagingError> {
-        let (message, event) = self.insert(body, (from, to), reply_to, Uuid::now_v7(), Utc::now()).await?.delivered();
+    async fn store(
+        &self,
+        body: Value,
+        from: Party,
+        to: Party,
+        reply_to: Option<Uuid>,
+    ) -> Result<Message, MessagingError> {
+        let (message, event) = self
+            .insert(body, (from, to), reply_to, Uuid::now_v7(), Utc::now())
+            .await?
+            .delivered();
         self.broker.publish(event).await;
         Ok(message)
     }
 
     /// Keeps a message; one that answers another must answer a message of the same pair (`NotFound` otherwise).
-    async fn insert(&self, body: Value, (from, to): (Party, Party), reply_to: Option<Uuid>, id: Uuid, at: DateTime<Utc>) -> Result<Row, MessagingError> {
+    async fn insert(
+        &self,
+        body: Value,
+        (from, to): (Party, Party),
+        reply_to: Option<Uuid>,
+        id: Uuid,
+        at: DateTime<Utc>,
+    ) -> Result<Row, MessagingError> {
         let (client, member, sender) = pair(from, to)?;
         let row: Option<Row> = Db::query_as(
             "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to)
@@ -422,7 +581,14 @@ impl Messaging {
     }
 
     /// Keeps `reactor`'s emoji on a message of the pair, in place of the one it gave before.
-    async fn react(&self, client: Uuid, member: Uuid, reactor: Party, message: Uuid, emoji: &str) -> Result<(), sqlx::Error> {
+    async fn react(
+        &self,
+        client: Uuid,
+        member: Uuid,
+        reactor: Party,
+        message: Uuid,
+        emoji: &str,
+    ) -> Result<(), sqlx::Error> {
         let kept: Column<Vec<Reaction>> = Db::query_scalar("SELECT reactions FROM messages WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3 AND id = $4")
             .bind(self.tenant_id)
             .bind(client)
@@ -430,8 +596,16 @@ impl Messaging {
             .bind(message)
             .fetch_one(&self.pool)
             .await?;
-        let others = kept.0.into_iter().filter(|reaction| reaction.from != reactor);
-        let reactions = others.chain([Reaction { from: reactor, emoji: emoji.to_string() }]).collect::<Vec<_>>();
+        let others = kept
+            .0
+            .into_iter()
+            .filter(|reaction| reaction.from != reactor);
+        let reactions = others
+            .chain([Reaction {
+                from: reactor,
+                emoji: emoji.to_string(),
+            }])
+            .collect::<Vec<_>>();
         Db::query("UPDATE messages SET reactions = $5 WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3 AND id = $4")
             .bind(self.tenant_id)
             .bind(client)
@@ -444,7 +618,13 @@ impl Messaging {
     }
 
     /// Marks read what the other side sent `reader` up to `up_to`; answers the a2ui updates of their read marks.
-    async fn read(&self, client: Uuid, member: Uuid, reader: Party, up_to: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+    async fn read(
+        &self,
+        client: Uuid,
+        member: Uuid,
+        reader: Party,
+        up_to: Uuid,
+    ) -> Result<Vec<Value>, sqlx::Error> {
         let sender = match reader {
             Party::Client(_) => "member",
             Party::Member(_) => "client",
@@ -469,18 +649,33 @@ impl Messaging {
         .bind(up_to)
         .fetch_all(&self.pool)
         .await?;
-        Ok(marked.into_iter().filter_map(|(id, read)| Some(read_update(id?, read?.0))).collect())
+        Ok(marked
+            .into_iter()
+            .filter_map(|(id, read)| Some(read_update(id?, read?.0)))
+            .collect())
     }
 
     /// Who `me` is to the broker's authorizer: `me` in this tenant, never sent anywhere, so it is not signed.
     fn listener(&self, me: Party) -> AccessToken {
         let tenant = self.tenant_id.to_string();
-        AccessToken { sub: me.id(), iss: "megh".into(), aud: vec![tenant], exp: u64::MAX, iat: 0, client_id: "megh".into(), scope: String::new(), roles: vec![] }
+        AccessToken {
+            sub: me.id(),
+            iss: "megh".into(),
+            aud: vec![tenant],
+            exp: u64::MAX,
+            iat: 0,
+            client_id: "megh".into(),
+            scope: String::new(),
+            roles: vec![],
+        }
     }
 
     /// Follows `me`'s topics on the broker and hands the deliveries from the other side to `consume`.
-    fn listen<Consumed>(&self, me: Party, consume: impl FnOnce(BoxStream<'static, Delivery>) -> Consumed + Send + 'static)
-    where
+    fn listen<Consumed>(
+        &self,
+        me: Party,
+        consume: impl FnOnce(BoxStream<'static, Delivery>) -> Consumed + Send + 'static,
+    ) where
         Consumed: Future<Output = ()> + Send,
     {
         let pattern = match me {
@@ -502,8 +697,12 @@ impl Messaging {
 
 fn avatar_component(avatar: Avatar) -> Value {
     match avatar {
-        Avatar::Image(url) => json!({"id": "avatar", "component": "Image", "url": url, "variant": "avatar"}),
-        Avatar::Vector(path) => json!({"id": "avatar", "component": "Icon", "name": {"svgPath": path}}),
+        Avatar::Image(url) => {
+            json!({"id": "avatar", "component": "Image", "url": url, "variant": "avatar"})
+        }
+        Avatar::Vector(path) => {
+            json!({"id": "avatar", "component": "Icon", "name": {"svgPath": path}})
+        }
         Avatar::Text(text) => json!({"id": "avatar", "component": "Text", "text": text}),
     }
 }
@@ -538,7 +737,9 @@ impl History {
     }
 
     async fn events(&self, topic: &Topic, window: Window) -> Result<Vec<Event>, HistoryError> {
-        let Some((tenant_id, client, member)) = scope(topic) else { return Ok(Vec::new()) };
+        let Some((tenant_id, client, member)) = scope(topic) else {
+            return Ok(Vec::new());
+        };
         let latest = matches!(window.end, End::Latest);
         let rows: Vec<Row> = Db::query_as(
             "SELECT * FROM (SELECT * FROM messages WHERE tenant_id = $1 AND ($2::uuid IS NULL OR client_id = $2) AND ($3::uuid IS NULL OR member_id = $3)
@@ -566,7 +767,9 @@ impl History {
 /// The tenant, client and member of a messaging topic; `*` is any.
 pub(super) fn scope(topic: &Topic) -> Option<(Uuid, Option<Uuid>, Option<Uuid>)> {
     match topic.split('/').collect::<Vec<_>>()[..] {
-        ["tenants", tenant, "clients", client, "members", member] => Some((tenant.parse().ok()?, side(client)?, side(member)?)),
+        ["tenants", tenant, "clients", client, "members", member] => {
+            Some((tenant.parse().ok()?, side(client)?, side(member)?))
+        }
         _ => None,
     }
 }
@@ -579,12 +782,37 @@ fn side(segment: &str) -> Option<Option<Uuid>> {
 }
 
 impl HistoryProvider for History {
-    fn fetch_history<'a>(&'a self, topic: &'a Topic, opts: &'a HistoryOptions) -> HistoryFuture<'a> {
-        Box::pin(self.events(topic, Window { after: None, since: opts.since, limit: opts.limit, end: End::Latest }))
+    fn fetch_history<'a>(
+        &'a self,
+        topic: &'a Topic,
+        opts: &'a HistoryOptions,
+    ) -> HistoryFuture<'a> {
+        Box::pin(self.events(
+            topic,
+            Window {
+                after: None,
+                since: opts.since,
+                limit: opts.limit,
+                end: End::Latest,
+            },
+        ))
     }
 
-    fn fetch_history_since_id<'a>(&'a self, topic: &'a Topic, last_id: &'a str, limit: Option<usize>) -> HistoryFuture<'a> {
-        Box::pin(self.events(topic, Window { after: last_id.parse().ok(), since: None, limit, end: End::Oldest }))
+    fn fetch_history_since_id<'a>(
+        &'a self,
+        topic: &'a Topic,
+        last_id: &'a str,
+        limit: Option<usize>,
+    ) -> HistoryFuture<'a> {
+        Box::pin(self.events(
+            topic,
+            Window {
+                after: last_id.parse().ok(),
+                since: None,
+                limit,
+                end: End::Oldest,
+            },
+        ))
     }
 }
 
@@ -592,7 +820,10 @@ impl HistoryProvider for History {
 /// and `…/attachments` (a body over `cap` bytes refused), and `GET /tenants/{tenant_id}/attachments/{id}`; `base` is
 /// where they are mounted, for the files' `fileUri`. Takes the `Broker` from an `Extension`.
 pub fn router(cap: usize, base: &str) -> OpenApiRouter<AppContext> {
-    OpenApiRouter::new().routes(routes!(send)).routes(routes!(signal)).merge(super::attachment::routes(cap, base))
+    OpenApiRouter::new()
+        .routes(routes!(send))
+        .routes(routes!(signal))
+        .merge(super::attachment::routes(cap, base))
 }
 
 #[derive(Debug, Deserialize, Validate, ToSchema)]
@@ -628,9 +859,25 @@ async fn send(
     session: Option<Extension<Session>>,
     Input(posted): Input<Posted>,
 ) -> Result<Json<Message>, MessagingError> {
-    super::identity::answered(&ctx.pool, session.map(|Extension(session)| session), posted.tenant_id, token.sub, token.roles.first().map(String::as_str)).await?;
+    super::identity::answered(
+        &ctx.pool,
+        session.map(|Extension(session)| session),
+        posted.tenant_id,
+        token.sub,
+        token.roles.first().map(String::as_str),
+    )
+    .await?;
     let messaging = Messaging::new(ctx.pool, broker, posted.tenant_id);
-    Ok(Json(messaging.store(posted.body, Party::Client(token.sub), Party::Member(posted.member_id), posted.reply_to).await?))
+    Ok(Json(
+        messaging
+            .store(
+                posted.body,
+                Party::Client(token.sub),
+                Party::Member(posted.member_id),
+                posted.reply_to,
+            )
+            .await?,
+    ))
 }
 
 /// Sends an event, such as typing, from the signed-in client to the member.
@@ -649,6 +896,12 @@ async fn signal(
     Input(signalled): Input<Signalled>,
 ) -> Result<StatusCode, MessagingError> {
     let messaging = Messaging::new(ctx.pool, broker, signalled.tenant_id);
-    messaging.send_event(signalled.signal, Party::Client(token.sub), Party::Member(signalled.member_id)).await?;
+    messaging
+        .send_event(
+            signalled.signal,
+            Party::Client(token.sub),
+            Party::Member(signalled.member_id),
+        )
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

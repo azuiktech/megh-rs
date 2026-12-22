@@ -1,10 +1,10 @@
 //! `sqlx_type!`: a type stored per database through a write and a read closure, expanded to sqlx's `Type`, `Encode`
 //! and `Decode`.
 
+use crate::parse::crate_path;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
-use crate::parse::crate_path;
 use syn::{Arm, Expr, ExprClosure, ExprMatch, Ident, Pat, ReturnType, Token, Type};
 
 type Arms = Vec<(Option<String>, Mapping)>;
@@ -35,7 +35,10 @@ struct Mapping {
 pub fn expand(spec: Spec) -> syn::Result<TokenStream> {
     scrutinee(&spec.arms.expr)?;
     let arms = spec.arms.arms.iter().try_fold(Arms::new(), add_arm)?;
-    Ok(DRIVERS.iter().filter_map(|name| arm_for(&arms, name).map(|mapping| impls(&spec.ty, name, mapping))).collect())
+    Ok(DRIVERS
+        .iter()
+        .filter_map(|name| arm_for(&arms, name).map(|mapping| impls(&spec.ty, name, mapping)))
+        .collect())
 }
 
 /// The `match` is on `driver`.
@@ -50,7 +53,10 @@ fn scrutinee(expr: &Expr) -> syn::Result<()> {
 fn add_arm(mut arms: Arms, arm: &Arm) -> syn::Result<Arms> {
     let driver = driver(&arm.pat)?;
     match arms.iter().any(|(named, _)| *named == driver) {
-        true => Err(syn::Error::new_spanned(&arm.pat, "this driver already has an arm")),
+        true => Err(syn::Error::new_spanned(
+            &arm.pat,
+            "this driver already has an arm",
+        )),
         false => {
             arms.push((driver, mapping(arm)?));
             Ok(arms)
@@ -71,8 +77,13 @@ fn driver(pat: &Pat) -> syn::Result<Option<String>> {
     match pat {
         Pat::Wild(_) => Ok(None),
         Pat::Guard(pat) => Err(syn::Error::new_spanned(&pat.guard, "an arm takes no guard")),
-        Pat::Ident(pat) if DRIVERS.contains(&pat.ident.to_string().as_str()) => Ok(Some(pat.ident.to_string())),
-        other => Err(syn::Error::new_spanned(other, format!("expected one of {DRIVERS:?} or `_`"))),
+        Pat::Ident(pat) if DRIVERS.contains(&pat.ident.to_string().as_str()) => {
+            Ok(Some(pat.ident.to_string()))
+        }
+        other => Err(syn::Error::new_spanned(
+            other,
+            format!("expected one of {DRIVERS:?} or `_`"),
+        )),
     }
 }
 
@@ -83,13 +94,20 @@ fn mapping(arm: &Arm) -> syn::Result<Mapping> {
     }?;
     let (write, read) = (closure(&pair.elems[0])?, closure(&pair.elems[1])?);
     let stored = match &write.output {
-        ReturnType::Type(_, stored) if matches!(**stored, Type::Reference(_)) => {
-            Err(syn::Error::new_spanned(stored, "the stored type is owned, not a reference"))
-        }
+        ReturnType::Type(_, stored) if matches!(**stored, Type::Reference(_)) => Err(
+            syn::Error::new_spanned(stored, "the stored type is owned, not a reference"),
+        ),
         ReturnType::Type(_, stored) => Ok((**stored).clone()),
-        ReturnType::Default => Err(syn::Error::new_spanned(&write, "the write closure names its stored type: `-> Stored`")),
+        ReturnType::Default => Err(syn::Error::new_spanned(
+            &write,
+            "the write closure names its stored type: `-> Stored`",
+        )),
     }?;
-    Ok(Mapping { stored, write, read })
+    Ok(Mapping {
+        stored,
+        write,
+        read,
+    })
 }
 
 /// A closure body as a function body.
@@ -103,8 +121,15 @@ fn block(body: &Expr) -> TokenStream {
 /// A closure whose one parameter has a type; it becomes a function, so it captures nothing.
 fn closure(expr: &Expr) -> syn::Result<ExprClosure> {
     match expr {
-        Expr::Closure(closure) if closure.inputs.len() == 1 && matches!(closure.inputs[0], Pat::Type(_)) => Ok(closure.clone()),
-        Expr::Closure(closure) => Err(syn::Error::new_spanned(&closure.inputs, "expected one typed parameter: `|value: &T|`")),
+        Expr::Closure(closure)
+            if closure.inputs.len() == 1 && matches!(closure.inputs[0], Pat::Type(_)) =>
+        {
+            Ok(closure.clone())
+        }
+        Expr::Closure(closure) => Err(syn::Error::new_spanned(
+            &closure.inputs,
+            "expected one typed parameter: `|value: &T|`",
+        )),
         other => Err(syn::Error::new_spanned(other, "expected a closure")),
     }
 }
@@ -115,7 +140,11 @@ fn impls(ty: &Ident, driver: &str, mapping: &Mapping) -> TokenStream {
     let krate = crate_path();
     let gate = format_ident!("__if_{}", driver.to_lowercase());
     let db = Ident::new(driver, Span::call_site());
-    let (type_info, encode, decode) = (type_info(ty, &db, mapping), encode(ty, &db, mapping), decode(ty, &db, mapping));
+    let (type_info, encode, decode) = (
+        type_info(ty, &db, mapping),
+        encode(ty, &db, mapping),
+        decode(ty, &db, mapping),
+    );
     let array = (driver == "Postgres").then(|| array_type(ty, mapping));
     quote! { #krate::#gate! { #type_info #encode #decode #array } }
 }

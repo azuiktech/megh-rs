@@ -21,8 +21,17 @@ pub fn sqlx_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
         .iter()
         .flat_map(|attr| match attr.path().is_ident("cfg_attr") {
             true => attr
-                .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
-                .map(|metas| metas.into_iter().skip(1).filter(|meta| meta.path().is_ident("sqlx")).map(|meta| syn::parse_quote!(#[#meta])).collect())
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .map(|metas| {
+                    metas
+                        .into_iter()
+                        .skip(1)
+                        .filter(|meta| meta.path().is_ident("sqlx"))
+                        .map(|meta| syn::parse_quote!(#[#meta]))
+                        .collect()
+                })
                 .unwrap_or_default(),
             false if attr.path().is_ident("sqlx") => vec![attr.clone()],
             false => vec![],
@@ -37,7 +46,9 @@ pub fn rename_all(attrs: &[Attribute]) -> syn::Result<Option<String>> {
         attr.parse_nested_meta(|meta| {
             match meta.path.is_ident("rename_all") {
                 true => found = Some(meta.value()?.parse::<LitStr>()?.value()),
-                false if meta.input.peek(syn::Token![=]) => drop(meta.value()?.parse::<syn::Expr>()?),
+                false if meta.input.peek(syn::Token![=]) => {
+                    drop(meta.value()?.parse::<syn::Expr>()?)
+                }
                 false => {}
             }
             Ok(())
@@ -66,10 +77,17 @@ pub fn parse_field(field: &Field, rename_all: Option<&str>) -> syn::Result<Optio
     let (mut name, mut skip, mut is_json, mut stored) = (None, false, false, None);
     sqlx_attrs(&field.attrs).iter().try_for_each(|attr| {
         attr.parse_nested_meta(|meta| {
-            match meta.path.get_ident().map(|ident| ident.to_string()).as_deref() {
+            match meta
+                .path
+                .get_ident()
+                .map(|ident| ident.to_string())
+                .as_deref()
+            {
                 Some("skip") => skip = true,
                 Some("rename") => name = Some(meta.value()?.parse::<LitStr>()?.value()),
-                Some("try_from") => stored = Some(meta.value()?.parse::<LitStr>()?.parse::<syn::Type>()?),
+                Some("try_from") => {
+                    stored = Some(meta.value()?.parse::<LitStr>()?.parse::<syn::Type>()?)
+                }
                 Some("json") => {
                     is_json = true;
                     if meta.input.peek(syn::token::Paren) {
@@ -83,7 +101,13 @@ pub fn parse_field(field: &Field, rename_all: Option<&str>) -> syn::Result<Optio
         })
     })?;
     let name = name.unwrap_or_else(|| apply_rename_all(&ident.to_string(), rename_all));
-    Ok((!skip).then(|| ParsedColumn { ident, ty: field.ty.clone(), name, is_json, stored }))
+    Ok((!skip).then(|| ParsedColumn {
+        ident,
+        ty: field.ty.clone(),
+        name,
+        is_json,
+        stored,
+    }))
 }
 
 /// The name of the crate the generated code refers to: `crate` inside megh, `::megh` outside.

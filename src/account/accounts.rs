@@ -4,16 +4,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::Db;
 use oauth2::basic::BasicErrorResponseType;
 use oauth2::http::Extensions;
 use oauth2::{RefreshToken, RequestTokenError};
-use reqwest::header::{HeaderValue, AUTHORIZATION};
-use crate::Db;
+use reqwest::header::{AUTHORIZATION, HeaderValue};
 
 use super::encryption::Encryptor;
 use super::model::{ConnectedAccount, OAuth2Tokens};
 use super::repo::ConnectedAccountRepo;
-use crate::auth::{oauth_http_client, OAuthProviderConfig, User};
+use crate::auth::{OAuthProviderConfig, User, oauth_http_client};
 
 /// Failure to obtain a usable access token for a connected account.
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +52,13 @@ impl Accounts {
             .timeout(Duration::from_secs(10))
             .build()
             .expect("static HTTP client configuration");
-        Self { pool, providers, http, expiry_margin: Duration::from_secs(60), encryptor: None }
+        Self {
+            pool,
+            providers,
+            http,
+            expiry_margin: Duration::from_secs(60),
+            encryptor: None,
+        }
     }
 
     /// Encrypts `access_token`/`refresh_token` before every write and decrypts them after every read. Must be the
@@ -76,7 +82,11 @@ impl Accounts {
 
     /// A `reqwest-middleware` layer that authenticates requests as the account, refreshing its token when needed.
     pub fn auth(&self, provider: &str, account_id: &str) -> AccountAuth {
-        AccountAuth { accounts: self.clone(), provider: provider.to_string(), account_id: account_id.to_string() }
+        AccountAuth {
+            accounts: self.clone(),
+            provider: provider.to_string(),
+            account_id: account_id.to_string(),
+        }
     }
 
     /// Like `auth`, for the user's account at the provider (users and accounts are linked by email).
@@ -90,20 +100,30 @@ impl Accounts {
 
     /// The account's access token, refreshed first when expired. No row is locked and no connection is held while the
     /// provider answers; when two callers refresh at once, the last update is the one stored.
-    pub(crate) async fn access_token(&self, provider: &str, account_id: &str) -> Result<String, AccountError> {
-        let account = Db::query_as::<ConnectedAccount>("SELECT * FROM connected_accounts WHERE account_id = $1 AND provider = $2")
-            .bind(account_id)
-            .bind(provider)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(AccountError::NotFound)?;
+    pub(crate) async fn access_token(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<String, AccountError> {
+        let account = Db::query_as::<ConnectedAccount>(
+            "SELECT * FROM connected_accounts WHERE account_id = $1 AND provider = $2",
+        )
+        .bind(account_id)
+        .bind(provider)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(AccountError::NotFound)?;
         if !account.is_connected() {
             return Err(AccountError::Disconnected);
         }
         if !account.is_expired(self.expiry_margin.as_secs() as i64) {
             return self.decrypt(&account.access_token);
         }
-        let refresh_token = account.refresh_token.map(|t| self.decrypt(&t)).transpose()?.ok_or(AccountError::NoRefreshToken)?;
+        let refresh_token = account
+            .refresh_token
+            .map(|t| self.decrypt(&t))
+            .transpose()?
+            .ok_or(AccountError::NoRefreshToken)?;
         match self.request_refresh(provider, refresh_token).await {
             Ok(tokens) => self.store_refreshed(provider, account_id, tokens).await,
             Err(error @ AccountError::InvalidGrant(_)) => {
@@ -118,9 +138,18 @@ impl Accounts {
         }
     }
 
-    async fn store_refreshed(&self, provider: &str, account_id: &str, tokens: OAuth2Tokens) -> Result<String, AccountError> {
+    async fn store_refreshed(
+        &self,
+        provider: &str,
+        account_id: &str,
+        tokens: OAuth2Tokens,
+    ) -> Result<String, AccountError> {
         let stored_access = self.encrypt(&tokens.access_token)?;
-        let stored_refresh = tokens.refresh_token.as_deref().map(|t| self.encrypt(t)).transpose()?;
+        let stored_refresh = tokens
+            .refresh_token
+            .as_deref()
+            .map(|t| self.encrypt(t))
+            .transpose()?;
         Db::query("UPDATE connected_accounts SET access_token = $3, refresh_token = COALESCE($4, refresh_token), expiry = $5, updated_at = NOW() WHERE account_id = $1 AND provider = $2").sqlite("UPDATE connected_accounts SET access_token = $3, refresh_token = COALESCE($4, refresh_token), expiry = $5, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00') WHERE account_id = $1 AND provider = $2")
             .bind(account_id)
             .bind(provider)
@@ -134,29 +163,46 @@ impl Accounts {
 
     fn encrypt(&self, plaintext: &str) -> Result<String, AccountError> {
         match &self.encryptor {
-            Some(enc) => enc.encrypt(plaintext).map_err(|_| AccountError::Provider("token encryption failed".into())),
+            Some(enc) => enc
+                .encrypt(plaintext)
+                .map_err(|_| AccountError::Provider("token encryption failed".into())),
             None => Ok(plaintext.to_string()),
         }
     }
 
     fn decrypt(&self, stored: &str) -> Result<String, AccountError> {
         match &self.encryptor {
-            Some(enc) => enc.decrypt(stored).map_err(|_| AccountError::Provider("token decryption failed".into())),
+            Some(enc) => enc
+                .decrypt(stored)
+                .map_err(|_| AccountError::Provider("token decryption failed".into())),
             None => Ok(stored.to_string()),
         }
     }
 
-    async fn request_refresh(&self, provider: &str, refresh_token: String) -> Result<OAuth2Tokens, AccountError> {
-        let config = self.providers.get(provider).ok_or_else(|| AccountError::NotConfigured(provider.to_string()))?;
-        let client = config.build_client(None).map_err(|e| AccountError::Provider(e.to_string()))?;
+    async fn request_refresh(
+        &self,
+        provider: &str,
+        refresh_token: String,
+    ) -> Result<OAuth2Tokens, AccountError> {
+        let config = self
+            .providers
+            .get(provider)
+            .ok_or_else(|| AccountError::NotConfigured(provider.to_string()))?;
+        let client = config
+            .build_client(None)
+            .map_err(|e| AccountError::Provider(e.to_string()))?;
         client
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .request_async(&oauth_http_client(self.http.clone()))
             .await
             .map(|response| OAuth2Tokens::from(&response))
             .map_err(|error| match error {
-                RequestTokenError::ServerResponse(response) if matches!(response.error(), BasicErrorResponseType::InvalidGrant) => {
-                    AccountError::InvalidGrant(response.error_description().cloned().unwrap_or_default())
+                RequestTokenError::ServerResponse(response)
+                    if matches!(response.error(), BasicErrorResponseType::InvalidGrant) =>
+                {
+                    AccountError::InvalidGrant(
+                        response.error_description().cloned().unwrap_or_default(),
+                    )
                 }
                 other => AccountError::Provider(other.to_string()),
             })
@@ -173,9 +219,19 @@ pub struct AccountAuth {
 
 #[async_trait::async_trait]
 impl reqwest_middleware::Middleware for AccountAuth {
-    async fn handle(&self, mut request: reqwest::Request, extensions: &mut Extensions, next: reqwest_middleware::Next<'_>) -> reqwest_middleware::Result<reqwest::Response> {
-        let token = self.accounts.access_token(&self.provider, &self.account_id).await.map_err(|e| reqwest_middleware::Error::Middleware(e.into()))?;
-        let mut value = HeaderValue::from_str(&format!("Bearer {token}")).map_err(|e| reqwest_middleware::Error::Middleware(e.into()))?;
+    async fn handle(
+        &self,
+        mut request: reqwest::Request,
+        extensions: &mut Extensions,
+        next: reqwest_middleware::Next<'_>,
+    ) -> reqwest_middleware::Result<reqwest::Response> {
+        let token = self
+            .accounts
+            .access_token(&self.provider, &self.account_id)
+            .await
+            .map_err(|e| reqwest_middleware::Error::Middleware(e.into()))?;
+        let mut value = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|e| reqwest_middleware::Error::Middleware(e.into()))?;
         value.set_sensitive(true);
         request.headers_mut().insert(AUTHORIZATION, value);
         next.run(request, extensions).await

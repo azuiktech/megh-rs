@@ -17,7 +17,7 @@ pub type HistoryFuture<'a> =
 pub trait HistoryProvider: Send + Sync {
     /// Fetches historical events matching the topic and options.
     fn fetch_history<'a>(&'a self, topic: &'a Topic, opts: &'a HistoryOptions)
-        -> HistoryFuture<'a>;
+    -> HistoryFuture<'a>;
 
     /// Fetches historical events published strictly after `last_id`.
     fn fetch_history_since_id<'a>(

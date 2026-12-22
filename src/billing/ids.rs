@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use chrono::NaiveDate;
 use crate::{Db, Tx};
+use chrono::NaiveDate;
 use parse_display::{Display, FromStr};
 use uuid::Uuid;
 
@@ -58,7 +58,9 @@ pub enum Middle {
 pub enum NumberingError {
     #[error("the prefix and separators leave no room for the sequence in 255 characters")]
     TooLong,
-    #[error("a format is written `{{business:initials}}-{{year}}-{{count:4}}`, with one separator without braces")]
+    #[error(
+        "a format is written `{{business:initials}}-{{year}}-{{count:4}}`, with one separator without braces"
+    )]
     Format,
 }
 
@@ -73,9 +75,21 @@ pub struct Numbering {
 }
 
 impl Numbering {
-    pub fn new(prefix: &str, separator: &str, middle: Middle, padding: usize) -> Result<Self, NumberingError> {
-        let numbering = Self { prefix: prefix.into(), separator: separator.into(), middle, padding };
-        (numbering.longest() <= NAME_LENGTH).then_some(numbering).ok_or(NumberingError::TooLong)
+    pub fn new(
+        prefix: &str,
+        separator: &str,
+        middle: Middle,
+        padding: usize,
+    ) -> Result<Self, NumberingError> {
+        let numbering = Self {
+            prefix: prefix.into(),
+            separator: separator.into(),
+            middle,
+            padding,
+        };
+        (numbering.longest() <= NAME_LENGTH)
+            .then_some(numbering)
+            .ok_or(NumberingError::TooLong)
     }
 
     /// The most characters an id can have: a sequence of any `i64` is at most 19 digits.
@@ -86,7 +100,8 @@ impl Numbering {
             Middle::YearMonth => 6 + self.separator.chars().count(),
             Middle::Date => 8 + self.separator.chars().count(),
         };
-        (self.prefix.chars().count() + self.separator.chars().count() + date).saturating_add(self.padding.max(19))
+        (self.prefix.chars().count() + self.separator.chars().count() + date)
+            .saturating_add(self.padding.max(19))
     }
 }
 
@@ -106,7 +121,8 @@ impl Ids for Numbering {
             Middle::None => String::new(),
             _ => format!("{}{separator}", Ids::scope(self, on)),
         };
-        Name::try_new(format!("{prefix}{separator}{middle}{sequence:0padding$}")).expect("`new` leaves room for any sequence")
+        Name::try_new(format!("{prefix}{separator}{middle}{sequence:0padding$}"))
+            .expect("`new` leaves room for any sequence")
     }
 }
 
@@ -124,13 +140,22 @@ pub enum Short {
 impl Short {
     /// `INV` for a name with no letter or digit.
     fn of(self, name: &str) -> String {
-        let mut words = name.split_whitespace().map(|word| word.chars().filter(|c| c.is_alphanumeric()).collect::<String>()).filter(|word| !word.is_empty());
+        let mut words = name
+            .split_whitespace()
+            .map(|word| {
+                word.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect::<String>()
+            })
+            .filter(|word| !word.is_empty());
         let letters = match self {
             Short::Initials => words.filter_map(|word| word.chars().next()).collect(),
             Short::FirstLetters => words.next().unwrap_or_default(),
         };
         let short: String = letters.to_uppercase().chars().take(SHORT_LENGTH).collect();
-        Some(short).filter(|short| !short.is_empty()).unwrap_or_else(|| "INV".into())
+        Some(short)
+            .filter(|short| !short.is_empty())
+            .unwrap_or_else(|| "INV".into())
     }
 }
 
@@ -188,25 +213,56 @@ impl TradeIds for Numbering {
 pub struct TradeNumbering(Written);
 
 impl TradeNumbering {
-    pub fn new(prefix: Prefix, separator: &str, middle: Middle, padding: usize) -> Result<Self, NumberingError> {
+    pub fn new(
+        prefix: Prefix,
+        separator: &str,
+        middle: Middle,
+        padding: usize,
+    ) -> Result<Self, NumberingError> {
         let again = match middle {
             Middle::None => "",
             _ => separator,
         };
-        let format = Self(Written { prefix, separator: separator.into(), middle, again: again.into(), padding });
-        (!separator.contains(['{', '}'])).then_some(()).ok_or(NumberingError::Format)?;
-        (format.numbering("M".repeat(SHORT_LENGTH)).longest() <= NAME_LENGTH).then_some(format).ok_or(NumberingError::TooLong)
+        let format = Self(Written {
+            prefix,
+            separator: separator.into(),
+            middle,
+            again: again.into(),
+            padding,
+        });
+        (!separator.contains(['{', '}']))
+            .then_some(())
+            .ok_or(NumberingError::Format)?;
+        (format.numbering("M".repeat(SHORT_LENGTH)).longest() <= NAME_LENGTH)
+            .then_some(format)
+            .ok_or(NumberingError::TooLong)
     }
 
     fn numbering(&self, prefix: String) -> Numbering {
-        let Written { separator, middle, padding, .. } = &self.0;
-        Numbering { prefix, separator: separator.clone(), middle: *middle, padding: *padding }
+        let Written {
+            separator,
+            middle,
+            padding,
+            ..
+        } = &self.0;
+        Numbering {
+            prefix,
+            separator: separator.clone(),
+            middle: *middle,
+            padding: *padding,
+        }
     }
 }
 
 impl Default for TradeNumbering {
     fn default() -> Self {
-        Self(Written { prefix: Prefix::Business(Short::Initials), separator: "-".into(), middle: Middle::Year, again: "-".into(), padding: 4 })
+        Self(Written {
+            prefix: Prefix::Business(Short::Initials),
+            separator: "-".into(),
+            middle: Middle::Year,
+            again: "-".into(),
+            padding: 4,
+        })
     }
 }
 
@@ -215,8 +271,15 @@ impl std::str::FromStr for TradeNumbering {
 
     fn from_str(text: &str) -> Result<Self, NumberingError> {
         let written: Written = text.parse().map_err(|_| NumberingError::Format)?;
-        let format = Self::new(written.prefix, &written.separator, written.middle, written.padding)?;
-        (format.0 == written).then_some(format).ok_or(NumberingError::Format)
+        let format = Self::new(
+            written.prefix,
+            &written.separator,
+            written.middle,
+            written.padding,
+        )?;
+        (format.0 == written)
+            .then_some(format)
+            .ok_or(NumberingError::Format)
     }
 }
 
@@ -251,13 +314,27 @@ struct Written {
 }
 
 /// The next id of the tenant's documents of that kind.
-pub async fn issue<I: Ids + ?Sized>(connection: &mut Tx, tenant_id: Uuid, document: Numbered, on: NaiveDate, ids: &I) -> Result<Name, sqlx::Error> {
-    Ok(ids.id(on, next(connection, tenant_id, document, ids.scope(on)).await?))
+pub async fn issue<I: Ids + ?Sized>(
+    connection: &mut Tx,
+    tenant_id: Uuid,
+    document: Numbered,
+    on: NaiveDate,
+    ids: &I,
+) -> Result<Name, sqlx::Error> {
+    Ok(ids.id(
+        on,
+        next(connection, tenant_id, document, ids.scope(on)).await?,
+    ))
 }
 
 /// The next of the tenant's documents of that kind and scope: the counter is taken atomically (`next = next + 1`,
 /// created at 1), in the caller's transaction, so a rolled back document gives its number back.
-pub(super) async fn next(connection: &mut Tx, tenant_id: Uuid, document: Numbered, scope: String) -> Result<i64, sqlx::Error> {
+pub(super) async fn next(
+    connection: &mut Tx,
+    tenant_id: Uuid,
+    document: Numbered,
+    scope: String,
+) -> Result<i64, sqlx::Error> {
     Db::query_scalar(
         "INSERT INTO billing_counters (tenant_id, document, scope, next) VALUES ($1, $2, $3, 2) \
          ON CONFLICT (tenant_id, document, scope) DO UPDATE SET next = billing_counters.next + 1, updated_at = now() \
@@ -283,23 +360,46 @@ pub struct Formats {
 
 impl Formats {
     /// Drafts are numbered `D-2026-0001`; `with_drafts` replaces that.
-    pub fn new(trade: impl TradeIds + Send + Sync + 'static, payment: impl Ids + Send + Sync + 'static) -> Self {
-        Self { trade: Arc::new(trade), payment: Arc::new(payment), draft: Arc::new(drafts()) }
+    pub fn new(
+        trade: impl TradeIds + Send + Sync + 'static,
+        payment: impl Ids + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            trade: Arc::new(trade),
+            payment: Arc::new(payment),
+            draft: Arc::new(drafts()),
+        }
     }
 
     pub fn with_drafts(self, draft: impl Ids + Send + Sync + 'static) -> Self {
-        Self { draft: Arc::new(draft), ..self }
+        Self {
+            draft: Arc::new(draft),
+            ..self
+        }
     }
 }
 
 /// `AC-2026-0001` for a trade of Acme Clinic, `PAY-0001` for a payment.
 impl Default for Formats {
     fn default() -> Self {
-        Self::new(TradeNumbering::default(), Numbering { prefix: "PAY".into(), separator: "-".into(), middle: Middle::None, padding: 4 })
+        Self::new(
+            TradeNumbering::default(),
+            Numbering {
+                prefix: "PAY".into(),
+                separator: "-".into(),
+                middle: Middle::None,
+                padding: 4,
+            },
+        )
     }
 }
 
 /// `D-2026-0001`: a draft's number, before it is sent.
 pub fn drafts() -> Numbering {
-    Numbering { prefix: "D".into(), separator: "-".into(), middle: Middle::Year, padding: 4 }
+    Numbering {
+        prefix: "D".into(),
+        separator: "-".into(),
+        middle: Middle::Year,
+        padding: 4,
+    }
 }

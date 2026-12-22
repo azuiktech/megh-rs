@@ -5,16 +5,18 @@
 
 use std::time::Duration;
 
+use crate::Db;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::Response;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use axum_extra::headers::{authorization::Bearer, Authorization, HeaderMapExt};
+use axum_extra::headers::{Authorization, HeaderMapExt, authorization::Bearer};
 use jsonwebtoken::errors::ErrorKind;
-use jsonwebtoken::{decode, encode, get_current_timestamp, Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use crate::Db;
+use jsonwebtoken::{
+    Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode, get_current_timestamp,
+};
 use tower::{Layer, ServiceExt};
 use tower_http::csrf::CsrfLayer;
 use tower_sessions::Session;
@@ -81,12 +83,23 @@ impl JwtSession {
         validation.set_issuer(&[ISSUER]);
         validation.validate_aud = false;
         validation.leeway = 0;
-        Self { encoding: EncodingKey::from_secret(secret), decoding: DecodingKey::from_secret(secret), validation, ttl, tenants: Tenants::new(pool.clone()), pool, mint: None }
+        Self {
+            encoding: EncodingKey::from_secret(secret),
+            decoding: DecodingKey::from_secret(secret),
+            validation,
+            ttl,
+            tenants: Tenants::new(pool.clone()),
+            pool,
+            mint: None,
+        }
     }
 
     /// Asks `mint` for the role of each client minted, before it is stored.
     pub fn with_mint(self, mint: Mint) -> Self {
-        Self { mint: Some(mint), ..self }
+        Self {
+            mint: Some(mint),
+            ..self
+        }
     }
 
     pub(crate) fn decode(&self, jwt: &str) -> Result<AccessToken, jsonwebtoken::errors::Error> {
@@ -95,66 +108,124 @@ impl JwtSession {
 
     /// The claims of `jwt` if it was signed here and has not expired, or expired less than `within` ago.
     pub(crate) fn decode_within(&self, jwt: &str, within: Duration) -> Option<AccessToken> {
-        let validation = Validation { validate_exp: false, ..self.validation.clone() };
-        let token = decode::<AccessToken>(jwt, &self.decoding, &validation).ok()?.claims;
+        let validation = Validation {
+            validate_exp: false,
+            ..self.validation.clone()
+        };
+        let token = decode::<AccessToken>(jwt, &self.decoding, &validation)
+            .ok()?
+            .claims;
         (token.exp + within.as_secs() > get_current_timestamp()).then_some(token)
     }
 
     /// A token for `member` carrying `grants`; a non-empty `requested` narrows them to those given.
-    pub fn issue(&self, member: &Member, grants: &[String], requested: &[Grant]) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
+    pub fn issue(
+        &self,
+        member: &Member,
+        grants: &[String],
+        requested: &[Grant],
+    ) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
         let mut token = AccessToken::new(member, self.ttl);
         token.scope = match requested {
             [] => grants.join(" "),
-            _ => requested.iter().map(Grant::as_str).collect::<Vec<_>>().join(" "),
+            _ => requested
+                .iter()
+                .map(Grant::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
         };
         self.signed(token)
     }
 
     /// A token for a client of the tenant carrying its role and the role's grants, then its own. A client not yet
     /// stored has the role `mint` gives it, and none without `mint`.
-    pub async fn issue_client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<IssuedToken, TokenError> {
+    pub async fn issue_client(
+        &self,
+        tenant_id: Uuid,
+        client_id: Uuid,
+    ) -> Result<IssuedToken, TokenError> {
         let (role, own) = self.client(tenant_id, client_id).await?;
-        let grants = self.tenants.grants(tenant_id, role.as_deref(), &own).await?;
+        let grants = self
+            .tenants
+            .grants(tenant_id, role.as_deref(), &own)
+            .await?;
         let now = get_current_timestamp();
-        let (tenant, scope, roles) = (tenant_id.to_string(), grants.join(" "), role.into_iter().collect());
-        let token = AccessToken { sub: client_id, iss: ISSUER.into(), aud: vec![tenant], exp: now + self.ttl.as_secs(), iat: now, client_id: ISSUER.into(), scope, roles };
+        let (tenant, scope, roles) = (
+            tenant_id.to_string(),
+            grants.join(" "),
+            role.into_iter().collect(),
+        );
+        let token = AccessToken {
+            sub: client_id,
+            iss: ISSUER.into(),
+            aud: vec![tenant],
+            exp: now + self.ttl.as_secs(),
+            iat: now,
+            client_id: ISSUER.into(),
+            scope,
+            roles,
+        };
         Ok(self.signed(token)?)
     }
 
     /// The client's role and own grants: from its row, or, not yet stored, the role `mint` gives it.
-    async fn client(&self, tenant_id: Uuid, client_id: Uuid) -> Result<(Option<String>, Vec<String>), TokenError> {
-        let stored: Option<(Option<String>, Option<String>)> = Db::query_as("SELECT role, grants FROM clients WHERE tenant_id = $1 AND id = $2")
-            .bind(tenant_id)
-            .bind(client_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(TenantError::from)?;
+    async fn client(
+        &self,
+        tenant_id: Uuid,
+        client_id: Uuid,
+    ) -> Result<(Option<String>, Vec<String>), TokenError> {
+        let stored: Option<(Option<String>, Option<String>)> =
+            Db::query_as("SELECT role, grants FROM clients WHERE tenant_id = $1 AND id = $2")
+                .bind(tenant_id)
+                .bind(client_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(TenantError::from)?;
         match stored {
-            Some((role, own)) => Ok((role, own.as_deref().map(parsed).transpose().map_err(TenantError::from)?.unwrap_or_default())),
+            Some((role, own)) => Ok((
+                role,
+                own.as_deref()
+                    .map(parsed)
+                    .transpose()
+                    .map_err(TenantError::from)?
+                    .unwrap_or_default(),
+            )),
             None => Ok((self.minted(tenant_id).await?, vec![])),
         }
     }
 
     async fn minted(&self, tenant_id: Uuid) -> Result<Option<String>, TokenError> {
         match self.mint {
-            Some(mint) => mint(self.pool.clone(), tenant_id).await.map_err(TokenError::Mint),
+            Some(mint) => mint(self.pool.clone(), tenant_id)
+                .await
+                .map_err(TokenError::Mint),
             None => Ok(None),
         }
     }
 
     fn signed(&self, token: AccessToken) -> Result<IssuedToken, jsonwebtoken::errors::Error> {
         let jwt = encode(&Header::default(), &token, &self.encoding)?;
-        Ok(IssuedToken { jwt, expires_in: self.ttl, scope: token.grants() })
+        Ok(IssuedToken {
+            jwt,
+            expires_in: self.ttl,
+            scope: token.grants(),
+        })
     }
 
     /// The grants `member` holds: its role's in the tenant, then its own.
     pub(crate) async fn grants(&self, member: &Member) -> Result<Vec<String>, TenantError> {
-        self.tenants.grants(member.tenant_id, member.role.as_deref(), &member.grants).await
+        self.tenants
+            .grants(member.tenant_id, member.role.as_deref(), &member.grants)
+            .await
     }
 
     /// A new token from the session: the user's first membership, or else the session's client (or the client it
     /// moved to).
-    async fn renew(&self, jar: CookieJar, session: &Session) -> Result<(CookieJar, AccessToken), StatusCode> {
+    async fn renew(
+        &self,
+        jar: CookieJar,
+        session: &Session,
+    ) -> Result<(CookieJar, AccessToken), StatusCode> {
         let issued = match session.get::<Uuid>(USER_ID).await.map_err(internal)? {
             Some(user_id) => self.member_token(user_id).await?,
             None => self.client_token(session).await?,
@@ -164,16 +235,35 @@ impl JwtSession {
     }
 
     async fn member_token(&self, user_id: Uuid) -> Result<IssuedToken, StatusCode> {
-        let member = self.tenants.memberships(user_id).await.map_err(internal)?.into_iter().next().ok_or(StatusCode::UNAUTHORIZED)?;
+        let member = self
+            .tenants
+            .memberships(user_id)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .next()
+            .ok_or(StatusCode::UNAUTHORIZED)?;
         let grants = self.grants(&member).await.map_err(internal)?;
         self.issue(&member, &grants, &[]).map_err(internal)
     }
 
     async fn client_token(&self, session: &Session) -> Result<IssuedToken, StatusCode> {
-        let (tenant_id, kept): (Uuid, Uuid) = session.get(CLIENT).await.map_err(internal)?.ok_or(StatusCode::UNAUTHORIZED)?;
-        let client_id = current(&self.pool, tenant_id, kept).await.map_err(internal)?.ok_or(StatusCode::UNAUTHORIZED)?;
-        session.insert(CLIENT, (tenant_id, client_id)).await.map_err(internal)?;
-        self.issue_client(tenant_id, client_id).await.map_err(internal)
+        let (tenant_id, kept): (Uuid, Uuid) = session
+            .get(CLIENT)
+            .await
+            .map_err(internal)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let client_id = current(&self.pool, tenant_id, kept)
+            .await
+            .map_err(internal)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        session
+            .insert(CLIENT, (tenant_id, client_id))
+            .await
+            .map_err(internal)?;
+        self.issue_client(tenant_id, client_id)
+            .await
+            .map_err(internal)
     }
 }
 
@@ -188,7 +278,11 @@ pub async fn jwt_session(
     next: Next,
 ) -> Result<(CookieJar, Response), StatusCode> {
     let (jar, token) = match request.headers().typed_get::<Authorization<Bearer>>() {
-        Some(Authorization(bearer)) => (jar, jwt.decode(bearer.token()).map_err(|_| StatusCode::UNAUTHORIZED)?),
+        Some(Authorization(bearer)) => (
+            jar,
+            jwt.decode(bearer.token())
+                .map_err(|_| StatusCode::UNAUTHORIZED)?,
+        ),
         None => from_cookie(&jwt, jar, &session).await?,
     };
     request.extensions_mut().insert(token.grants());
@@ -199,18 +293,32 @@ pub async fn jwt_session(
 /// The CSRF check for requests that sign in by cookie. A bearer token is not sent by a browser on its own, so a request
 /// that carries one is not checked; any other goes through `csrf`. That is safe because `jwt_session` then uses the
 /// bearer token alone and never the cookie. Use it as `from_fn_with_state(CsrfLayer::new(), csrf_unless_bearer)`.
-pub async fn csrf_unless_bearer(State(csrf): State<CsrfLayer>, request: Request, next: Next) -> Response {
-    if request.headers().typed_get::<Authorization<Bearer>>().is_some() {
+pub async fn csrf_unless_bearer(
+    State(csrf): State<CsrfLayer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request
+        .headers()
+        .typed_get::<Authorization<Bearer>>()
+        .is_some()
+    {
         return next.run(request).await;
     }
     let Ok(response) = csrf.layer(next).oneshot(request).await;
     response.map(Body::new)
 }
 
-async fn from_cookie(jwt: &JwtSession, jar: CookieJar, session: &Session) -> Result<(CookieJar, AccessToken), StatusCode> {
+async fn from_cookie(
+    jwt: &JwtSession,
+    jar: CookieJar,
+    session: &Session,
+) -> Result<(CookieJar, AccessToken), StatusCode> {
     match jar.get(JWT_COOKIE).map(|cookie| jwt.decode(cookie.value())) {
         Some(Ok(token)) => Ok((jar, token)),
-        Some(Err(error)) if !matches!(error.kind(), ErrorKind::ExpiredSignature) => Err(StatusCode::UNAUTHORIZED),
+        Some(Err(error)) if !matches!(error.kind(), ErrorKind::ExpiredSignature) => {
+            Err(StatusCode::UNAUTHORIZED)
+        }
         _ => jwt.renew(jar, session).await,
     }
 }
@@ -221,7 +329,10 @@ fn cookie(token: String, ttl: Duration) -> Cookie<'static> {
         .secure(true)
         .same_site(SameSite::Lax)
         .path("/")
-        .max_age(ttl.try_into().expect("a token lifetime fits a cookie's max age"))
+        .max_age(
+            ttl.try_into()
+                .expect("a token lifetime fits a cookie's max age"),
+        )
         .build()
 }
 

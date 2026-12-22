@@ -16,22 +16,38 @@ use oauth2::{EndpointMaybeSet, EndpointNotSet, EndpointSet, RevocationUrl};
 /// The client must not follow redirects (`redirect::Policy::none()`), as the `oauth2` crate requires.
 pub fn oauth_http_client(
     client: reqwest::Client,
-) -> impl Fn(oauth2::HttpRequest) -> std::pin::Pin<Box<dyn Future<Output = Result<oauth2::HttpResponse, oauth2::HttpClientError<reqwest::Error>>> + Send + Sync>> {
+) -> impl Fn(
+    oauth2::HttpRequest,
+) -> std::pin::Pin<
+    Box<
+        dyn Future<Output = Result<oauth2::HttpResponse, oauth2::HttpClientError<reqwest::Error>>>
+            + Send
+            + Sync,
+    >,
+> {
     move |request| {
         let client = client.clone();
         Box::pin(async move {
-            let response = client.execute(request.try_into().map_err(Box::new)?).await.map_err(Box::new)?;
-            let mut builder = oauth2::http::Response::builder().status(response.status()).version(response.version());
+            let response = client
+                .execute(request.try_into().map_err(Box::new)?)
+                .await
+                .map_err(Box::new)?;
+            let mut builder = oauth2::http::Response::builder()
+                .status(response.status())
+                .version(response.version());
             for (name, value) in response.headers() {
                 builder = builder.header(name, value);
             }
-            builder.body(response.bytes().await.map_err(Box::new)?.to_vec()).map_err(oauth2::HttpClientError::Http)
+            builder
+                .body(response.bytes().await.map_err(Box::new)?.to_vec())
+                .map_err(oauth2::HttpClientError::Http)
         })
     }
 }
 
 /// A client with the authorization and token endpoints configured, as built by `OAuthProviderConfig::build_client`.
-pub type ProviderClient = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointSet>;
+pub type ProviderClient =
+    BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointSet>;
 
 /// OAuth specific error variants.
 #[derive(Debug, Error)]
@@ -94,7 +110,10 @@ impl std::fmt::Debug for OAuthProviderConfig {
         f.debug_struct("OAuthProviderConfig")
             .field("provider_id", &self.provider_id)
             .field("client_id", &self.client_id)
-            .field("client_secret", &self.client_secret.as_ref().map(|_| "[redacted]"))
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
             .field("auth_url", &self.auth_url)
             .field("token_url", &self.token_url)
             .field("userinfo_url", &self.userinfo_url)
@@ -131,11 +150,19 @@ impl OAuthProviderConfig {
     }
 
     /// Builds a standard `oauth2` client from this configuration.
-    pub fn build_client(&self, redirect_url: Option<RedirectUrl>) -> Result<ProviderClient, OAuthError> {
+    pub fn build_client(
+        &self,
+        redirect_url: Option<RedirectUrl>,
+    ) -> Result<ProviderClient, OAuthError> {
         let client = BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_auth_uri(AuthUrl::new(self.auth_url.clone())?)
             .set_token_uri(TokenUrl::new(self.token_url.clone())?)
-            .set_revocation_url_option(self.revoke_url.clone().map(RevocationUrl::new).transpose()?);
+            .set_revocation_url_option(
+                self.revoke_url
+                    .clone()
+                    .map(RevocationUrl::new)
+                    .transpose()?,
+            );
         let client = match self.client_secret.clone() {
             Some(secret) => client.set_client_secret(ClientSecret::new(secret)),
             None => client,

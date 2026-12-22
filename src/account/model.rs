@@ -1,14 +1,13 @@
 //! Domain model for third-party ConnectedAccount matching Go megh connected_accounts table.
 
 use chrono::{DateTime, Duration, Utc};
-use oauth2::basic::BasicTokenResponse;
 use oauth2::TokenResponse;
+use oauth2::basic::BasicTokenResponse;
 use serde::Deserialize;
 
 /// Third-party OAuth connected account stored in `connected_accounts`.
 #[crate::entity(table = "connected_accounts", keys = ["account_id", "provider"])]
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-#[derive(sqlx::FromRow)]
+#[derive(Clone, Deserialize, PartialEq, Eq, sqlx::FromRow)]
 pub struct ConnectedAccount {
     pub account_id: String,
     pub provider: String,
@@ -29,7 +28,10 @@ impl std::fmt::Debug for ConnectedAccount {
             .field("provider", &self.provider)
             .field("email", &self.email)
             .field("access_token", &"[redacted]")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[redacted]"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[redacted]"),
+            )
             .field("token_type", &self.token_type)
             .field("expiry", &self.expiry)
             .field("created_at", &self.created_at)
@@ -65,7 +67,10 @@ impl std::fmt::Debug for OAuth2Tokens {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OAuth2Tokens")
             .field("access_token", &"[redacted]")
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "[redacted]"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[redacted]"),
+            )
             .field("token_expires_at", &self.token_expires_at)
             .finish()
     }
@@ -82,9 +87,9 @@ impl OAuth2Tokens {
 
 impl From<&BasicTokenResponse> for OAuth2Tokens {
     fn from(resp: &BasicTokenResponse) -> Self {
-        let token_expires_at = resp.expires_in().map(|dur| {
-            Utc::now() + Duration::from_std(dur).unwrap_or_default()
-        });
+        let token_expires_at = resp
+            .expires_in()
+            .map(|dur| Utc::now() + Duration::from_std(dur).unwrap_or_default());
 
         Self {
             access_token: resp.access_token().secret().to_string(),

@@ -2,15 +2,15 @@
 
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::post;
-use axum::Router;
 use chrono::Utc;
-use jsonwebtoken::{encode, EncodingKey, Header};
-use megh::auth::{csrf_unless_bearer, jwt_session, AccessToken, JwtSession, JWT_COOKIE};
+use jsonwebtoken::{EncodingKey, Header, encode};
 use megh::Member;
+use megh::auth::{AccessToken, JWT_COOKIE, JwtSession, csrf_unless_bearer, jwt_session};
 use tower::ServiceExt;
 use tower_http::csrf::CsrfLayer;
 use tower_sessions::{MemoryStore, SessionManagerLayer};
@@ -19,7 +19,11 @@ use uuid::Uuid;
 const SECRET: &[u8] = b"csrf-bearer-test-secret-32-bytes!";
 
 fn app() -> Router {
-    let jwt = JwtSession::new(SECRET, Duration::from_secs(300), megh::Db::Postgres(sqlx::PgPool::connect_lazy("postgres://localhost/test").unwrap()));
+    let jwt = JwtSession::new(
+        SECRET,
+        Duration::from_secs(300),
+        megh::Db::Postgres(sqlx::PgPool::connect_lazy("postgres://localhost/test").unwrap()),
+    );
     Router::new()
         .route("/invoices", post(|| async { "ok" }))
         .layer(from_fn(megh::authorizer))
@@ -38,7 +42,12 @@ fn token() -> String {
         joined_at: Utc::now(),
         invited_by: None,
     };
-    encode(&Header::default(), &AccessToken::new(&member, Duration::from_secs(60)), &EncodingKey::from_secret(SECRET)).unwrap()
+    encode(
+        &Header::default(),
+        &AccessToken::new(&member, Duration::from_secs(60)),
+        &EncodingKey::from_secret(SECRET),
+    )
+    .unwrap()
 }
 
 async fn write(auth: (header::HeaderName, String), site: Option<&str>) -> StatusCode {
@@ -46,9 +55,19 @@ async fn write(auth: (header::HeaderName, String), site: Option<&str>) -> Status
 }
 
 async fn write_with(headers: &[(header::HeaderName, String)], site: Option<&str>) -> StatusCode {
-    let request = headers.iter().fold(Request::post("/invoices"), |request, (name, value)| request.header(name, value));
-    let request = site.iter().fold(request, |request, site| request.header("sec-fetch-site", *site));
-    app().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+    let request = headers
+        .iter()
+        .fold(Request::post("/invoices"), |request, (name, value)| {
+            request.header(name, value)
+        });
+    let request = site.iter().fold(request, |request, site| {
+        request.header("sec-fetch-site", *site)
+    });
+    app()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
 }
 
 fn bearer() -> (header::HeaderName, String) {
@@ -71,13 +90,22 @@ async fn a_page_on_another_site_writes_with_a_bearer_token() {
 
 #[tokio::test]
 async fn a_cookie_request_is_still_checked() {
-    assert_eq!(write(cookie(), Some("cross-site")).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        write(cookie(), Some("cross-site")).await,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(write(cookie(), Some("same-origin")).await, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn a_bearer_header_cannot_carry_a_cookie_request_past_the_check() {
-    let smuggled = [cookie(), (header::AUTHORIZATION, "Bearer not-a-token".to_string())];
+    let smuggled = [
+        cookie(),
+        (header::AUTHORIZATION, "Bearer not-a-token".to_string()),
+    ];
 
-    assert_eq!(write_with(&smuggled, Some("cross-site")).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        write_with(&smuggled, Some("cross-site")).await,
+        StatusCode::UNAUTHORIZED
+    );
 }

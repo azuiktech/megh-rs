@@ -130,10 +130,7 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = Service,
     responses((status = 200, body = inline(Service))),
 )]
-async fn create(
-    State(ctx): State<AppContext>,
-    Input(data): Input<Service>,
-) -> ApiResult<Service> {
+async fn create(State(ctx): State<AppContext>, Input(data): Input<Service>) -> ApiResult<Service> {
     price::create(&ctx.pool, data).await
 }
 
@@ -145,10 +142,7 @@ async fn create(
     request_body = Service,
     responses((status = 200, body = inline(Service)), (status = 404)),
 )]
-async fn replace(
-    State(ctx): State<AppContext>,
-    Input(body): Input<Service>,
-) -> ApiResult<Service> {
+async fn replace(State(ctx): State<AppContext>, Input(body): Input<Service>) -> ApiResult<Service> {
     price::replace(&ctx.pool, body).await
 }
 

@@ -1,7 +1,7 @@
 //! Payment: money received for one trade (a receipt). A refund is kept on the payment, as HubSpot does.
 
-use axum::extract::State;
 use axum::Extension;
+use axum::extract::State;
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -56,7 +56,11 @@ fn amounts(payment: &Payment) -> Result<(), ValidationError> {
     let (amount, refunded) = (i64::from(payment.amount), i64::from(payment.refunded));
     (amount > 0 && (0..=amount).contains(&refunded))
         .then_some(())
-        .ok_or_else(|| ValidationError::new("the amount must be positive and the refunded part between nothing and all of it"))
+        .ok_or_else(|| {
+            ValidationError::new(
+                "the amount must be positive and the refunded part between nothing and all of it",
+            )
+        })
 }
 
 pub fn routes() -> OpenApiRouter<AppContext> {
@@ -77,7 +81,10 @@ pub fn routes() -> OpenApiRouter<AppContext> {
     ),
     responses((status = 200, body = inline(Page<Payment>))),
 )]
-async fn list(State(ctx): State<AppContext>, Input(request): Input<ListRequest>) -> ApiResult<Page<Payment>> {
+async fn list(
+    State(ctx): State<AppContext>,
+    Input(request): Input<ListRequest>,
+) -> ApiResult<Page<Payment>> {
     crud::list(&ctx.pool, &request).await
 }
 
@@ -100,7 +107,11 @@ async fn get(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult
     request_body = Payment,
     responses((status = 200, body = inline(Payment)), (status = 400), (status = 409)),
 )]
-pub(crate) async fn create(State(ctx): State<AppContext>, Extension(formats): Extension<Formats>, Input(data): Input<Payment>) -> ApiResult<Payment> {
+pub(crate) async fn create(
+    State(ctx): State<AppContext>,
+    Extension(formats): Extension<Formats>,
+    Input(data): Input<Payment>,
+) -> ApiResult<Payment> {
     balance::record(&ctx.pool, &formats, data).await
 }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use megh::{events_router, events_router_with_csrf, Broker};
+use megh::{Broker, events_router, events_router_with_csrf};
 use tower::ServiceExt;
 use tower_http::csrf::CsrfLayer;
 
@@ -29,7 +29,9 @@ async fn cross_site_subscription_requests_are_rejected_by_default() {
 
 #[tokio::test]
 async fn a_trusted_origin_can_be_configured() {
-    let csrf = CsrfLayer::new().add_trusted_origin("https://app.example.com").unwrap();
+    let csrf = CsrfLayer::new()
+        .add_trusted_origin("https://app.example.com")
+        .unwrap();
     let app = events_router_with_csrf(Arc::new(Broker::new()), csrf);
 
     let request = Request::post("/sub")
@@ -37,14 +39,20 @@ async fn a_trusted_origin_can_be_configured() {
         .header("origin", "https://app.example.com")
         .body(sub_body())
         .unwrap();
-    assert_eq!(app.clone().oneshot(request).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        app.clone().oneshot(request).await.unwrap().status(),
+        StatusCode::OK
+    );
     assert_eq!(post_sub(&app, "cross-site").await, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
 async fn streaming_is_unaffected_a_get_request_needs_no_csrf_check() {
     let app = events_router(Arc::new(Broker::new()));
-    let request = Request::get("/stream").header("sec-fetch-site", "cross-site").body(Body::empty()).unwrap();
+    let request = Request::get("/stream")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
 
     assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
 }

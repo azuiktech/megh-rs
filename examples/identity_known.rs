@@ -18,6 +18,11 @@ async fn main() -> Fallible<()> {
     let choice = salon.choose(&mut browser).await?;
     let booked = salon.book(&mut browser, salon.ada, &choice).await?;
 
-    println!("client {} booked {}; messages: {}", salon.ada, booked["id"], salon.messages_of(salon.ada).await?);
+    println!(
+        "client {} booked {}; messages: {}",
+        salon.ada,
+        booked["id"],
+        salon.messages_of(salon.ada).await?
+    );
     Ok(())
 }

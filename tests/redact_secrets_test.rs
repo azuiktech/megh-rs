@@ -6,7 +6,8 @@ use megh::auth::OAuthProviderConfig;
 
 #[test]
 fn provider_config_debug_never_prints_the_client_secret() {
-    let provider = OAuthProviderConfig::google("client-id-123", Some("s3cret-client-secret".to_string()));
+    let provider =
+        OAuthProviderConfig::google("client-id-123", Some("s3cret-client-secret".to_string()));
 
     let printed = format!("{provider:?}");
 
@@ -44,7 +45,11 @@ fn connected_account_debug_never_prints_its_tokens() {
 
 #[test]
 fn oauth2_tokens_debug_never_prints_its_tokens() {
-    let tokens = OAuth2Tokens { access_token: "s3cret-access".into(), refresh_token: Some("s3cret-refresh".into()), token_expires_at: None };
+    let tokens = OAuth2Tokens {
+        access_token: "s3cret-access".into(),
+        refresh_token: Some("s3cret-refresh".into()),
+        token_expires_at: None,
+    };
 
     let printed = format!("{tokens:?}");
 

@@ -11,8 +11,7 @@ pub struct File {
 }
 
 /// A file as a model takes it (`fileData`): where it is, its media type and its name.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[derive(utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileData {
     pub file_uri: String,
@@ -26,7 +25,9 @@ mod stored {
     use std::collections::HashMap;
 
     use axum::extract::{Path, Query, State};
-    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+    use axum::http::header::{
+        CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+    };
     use axum::response::{IntoResponse, Response};
     use axum::{Extension, Json};
     use axum_params::{Params, UploadFile};
@@ -39,8 +40,8 @@ mod stored {
     use uuid::Uuid;
 
     use super::{File, FileData};
-    use crate::auth::AccessToken;
     use crate::Db;
+    use crate::auth::AccessToken;
     use crate::auth::rest::AppContext;
     use crate::event::Broker;
     use crate::messaging::message::{Messaging, MessagingError, Party, pair};
@@ -54,13 +55,22 @@ mod stored {
 
     impl From<Stored> for File {
         fn from(stored: Stored) -> Self {
-            Self { name: stored.name, mime_type: stored.mime_type, bytes: stored.bytes }
+            Self {
+                name: stored.name,
+                mime_type: stored.mime_type,
+                bytes: stored.bytes,
+            }
         }
     }
 
     impl Messaging {
         /// Keeps the file between one side of a client and a member and the other; answers it as file data.
-        pub async fn attach(&self, file: File, from: Party, to: Party) -> Result<FileData, MessagingError> {
+        pub async fn attach(
+            &self,
+            file: File,
+            from: Party,
+            to: Party,
+        ) -> Result<FileData, MessagingError> {
             let (client, member, _) = pair(from, to)?;
             let id = Uuid::now_v7();
             Db::query("INSERT INTO attachments (tenant_id, id, client_id, member_id, name, mime_type, bytes) VALUES ($1, $2, $3, $4, $5, $6, $7)")
@@ -73,17 +83,31 @@ mod stored {
                 .bind(&file.bytes)
                 .execute(&self.pool)
                 .await?;
-            Ok(FileData { file_uri: format!("{}/tenants/{}/attachments/{id}", self.files_at, self.tenant_id), mime_type: file.mime_type, display_name: file.name })
+            Ok(FileData {
+                file_uri: format!(
+                    "{}/tenants/{}/attachments/{id}",
+                    self.files_at, self.tenant_id
+                ),
+                mime_type: file.mime_type,
+                display_name: file.name,
+            })
         }
 
         /// The file the data refers to, within this tenant.
         pub async fn file(&self, data: &FileData) -> Result<File, MessagingError> {
-            let id = data.file_uri.rsplit('/').next().and_then(|id| id.parse::<Uuid>().ok()).ok_or(MessagingError::NotFound)?;
-            let stored: Option<Stored> = Db::query_as("SELECT name, mime_type, bytes FROM attachments WHERE tenant_id = $1 AND id = $2")
-                .bind(self.tenant_id)
-                .bind(id)
-                .fetch_optional(&self.pool)
-                .await?;
+            let id = data
+                .file_uri
+                .rsplit('/')
+                .next()
+                .and_then(|id| id.parse::<Uuid>().ok())
+                .ok_or(MessagingError::NotFound)?;
+            let stored: Option<Stored> = Db::query_as(
+                "SELECT name, mime_type, bytes FROM attachments WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(self.tenant_id)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
             stored.map(File::from).ok_or(MessagingError::NotFound)
         }
     }
@@ -94,8 +118,12 @@ mod stored {
 
     /// The upload route, refusing a body over `cap` bytes, and the download route.
     pub fn routes(cap: usize, base: &str) -> OpenApiRouter<AppContext> {
-        let uploads = OpenApiRouter::new().routes(routes!(upload)).layer(RequestBodyLimitLayer::new(cap));
-        uploads.routes(routes!(download)).layer(Extension(FilesAt(base.trim_end_matches('/').to_string())))
+        let uploads = OpenApiRouter::new()
+            .routes(routes!(upload))
+            .layer(RequestBodyLimitLayer::new(cap));
+        uploads
+            .routes(routes!(download))
+            .layer(Extension(FilesAt(base.trim_end_matches('/').to_string())))
     }
 
     #[derive(Deserialize)]
@@ -106,7 +134,11 @@ mod stored {
     async fn read(upload: UploadFile) -> Result<File, MessagingError> {
         let mut bytes = Vec::new();
         upload.open().await?.read_to_end(&mut bytes).await?;
-        Ok(File { name: upload.name, mime_type: upload.content_type, bytes })
+        Ok(File {
+            name: upload.name,
+            mime_type: upload.content_type,
+            bytes,
+        })
     }
 
     /// Keeps the files the signed-in client attaches for the member; answers them as file data.
@@ -128,7 +160,11 @@ mod stored {
     ) -> Result<Json<Vec<FileData>>, MessagingError> {
         let messaging = Messaging::new(ctx.pool, broker, tenant_id).with_files_at(&base);
         let (from, to) = (Party::Client(token.sub), Party::Member(member_id));
-        let files = stream::iter(uploaded.files).then(read).and_then(|file| messaging.attach(file, from, to)).try_collect().await?;
+        let files = stream::iter(uploaded.files)
+            .then(read)
+            .and_then(|file| messaging.attach(file, from, to))
+            .try_collect()
+            .await?;
         Ok(Json(files))
     }
 
@@ -157,17 +193,24 @@ mod stored {
             true => format!("attachment; filename=\"{}\"", header_safe(&file.name)),
             false => "inline".to_string(),
         };
-        let headers = [(CONTENT_TYPE, file.mime_type), (CONTENT_DISPOSITION, disposition), (CONTENT_SECURITY_POLICY, "sandbox".to_string()), (X_CONTENT_TYPE_OPTIONS, "nosniff".to_string())];
+        let headers = [
+            (CONTENT_TYPE, file.mime_type),
+            (CONTENT_DISPOSITION, disposition),
+            (CONTENT_SECURITY_POLICY, "sandbox".to_string()),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ];
         Ok((headers, file.bytes).into_response())
     }
 
     /// The name as a header carries it: printable ASCII, with anything else and quotes as `_`.
     fn header_safe(name: &str) -> String {
-        name.chars().map(|c| match c {
-            '"' => '_',
-            ' ' => c,
-            c if c.is_ascii_graphic() => c,
-            _ => '_',
-        }).collect()
+        name.chars()
+            .map(|c| match c {
+                '"' => '_',
+                ' ' => c,
+                c if c.is_ascii_graphic() => c,
+                _ => '_',
+            })
+            .collect()
     }
 }

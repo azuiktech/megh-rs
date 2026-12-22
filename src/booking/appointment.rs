@@ -3,11 +3,11 @@
 //! Booking creates it only when its time is open (the check of the slot search). Its status then moves only
 //! through `:book`, `:confirm`, `:complete` (AIP-136) and DELETE, which cancels.
 
+use crate::{Db, Tx};
 use axum::extract::State;
 use axum::routing::post;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use crate::{Db, Tx};
 use sqlx::types::Json;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -19,7 +19,7 @@ use validator::{Validate, ValidationError};
 
 use super::availability::fit;
 use super::reservation::{claim, give_back, lock, take};
-use super::stock::{ensure_on_hand, Used};
+use super::stock::{Used, ensure_on_hand};
 use super::value::{Attributes, Name};
 use crate::auth::crud;
 use crate::auth::rest::{ApiError, ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
@@ -115,7 +115,10 @@ pub enum Verb {
 /// A status and the statuses it may be reached from.
 type Transition = (Status, &'static [Status]);
 
-const CANCEL: Transition = (Status::Cancelled, &[Status::Waitlist, Status::Booked, Status::Confirmed]);
+const CANCEL: Transition = (
+    Status::Cancelled,
+    &[Status::Waitlist, Status::Booked, Status::Confirmed],
+);
 
 impl Verb {
     fn transition(self) -> Transition {
@@ -138,7 +141,14 @@ pub struct Action {
 }
 
 /// Fields a PATCH may change without moving the appointment.
-const CHANGEABLE: [&str; 6] = ["tenant_id", "id", "note", "payment", "products", "attributes"];
+const CHANGEABLE: [&str; 6] = [
+    "tenant_id",
+    "id",
+    "note",
+    "payment",
+    "products",
+    "attributes",
+];
 /// Fields that move the appointment; a move is checked like a booking.
 const MOVES: [&str; 4] = ["starts_at", "ends_at", "resource_id", "provider_ids"];
 /// Fields only the server sets; a PATCH that sends them keeps the stored values.
@@ -185,12 +195,17 @@ pub(crate) async fn list(
     request_body = Booking,
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 409)),
 )]
-pub(crate) async fn create(State(ctx): State<AppContext>, Input(booking): Input<Booking>) -> ApiResult<Appointment> {
+pub(crate) async fn create(
+    State(ctx): State<AppContext>,
+    Input(booking): Input<Booking>,
+) -> ApiResult<Appointment> {
     let data = booking.appointment;
     [Status::Booked, Status::Waitlist]
         .contains(&data.status)
         .then_some(())
-        .ok_or_else(|| ApiError::BadRequest("a new appointment is booked or waitlist".to_string()))?;
+        .ok_or_else(|| {
+            ApiError::BadRequest("a new appointment is booked or waitlist".to_string())
+        })?;
     let mut transaction = ctx.pool.begin().await?;
     lock(&mut transaction, data.tenant_id).await?;
     ensure_on_hand(&mut transaction, data.tenant_id, &data.products).await?;
@@ -198,7 +213,15 @@ pub(crate) async fn create(State(ctx): State<AppContext>, Input(booking): Input<
     if let Some(hold) = booking.reservation_id {
         claim(&mut transaction, data.tenant_id, hold, &places).await?;
     }
-    let saved = crud::create(&mut transaction, Appointment { booked_at: Utc::now(), ..data }, None).await?;
+    let saved = crud::create(
+        &mut transaction,
+        Appointment {
+            booked_at: Utc::now(),
+            ..data
+        },
+        None,
+    )
+    .await?;
     take(&mut transaction, saved.tenant_id, saved.id, &places, None).await?;
     transaction.commit().await?;
     Ok(saved)
@@ -229,9 +252,14 @@ pub(crate) async fn patch(
     State(ctx): State<AppContext>,
     Input(mut body): Input<Changes>,
 ) -> ApiResult<Appointment> {
-    body.changes.retain(|field, _| !SERVER_SET.contains(&field.as_str()));
+    body.changes
+        .retain(|field, _| !SERVER_SET.contains(&field.as_str()));
     let is = |fields: &[&str], field: &String| fields.contains(&field.as_str());
-    if let Some(field) = body.changes.keys().find(|field| !is(&CHANGEABLE, field) && !is(&MOVES, field)) {
+    if let Some(field) = body
+        .changes
+        .keys()
+        .find(|field| !is(&CHANGEABLE, field) && !is(&MOVES, field))
+    {
         return Err(ApiError::BadRequest(format!("{field} cannot be changed")));
     }
     ensure_products(&ctx.pool, &body).await?;
@@ -264,7 +292,9 @@ async fn move_to(pool: &Db, body: Changes) -> ApiResult<Appointment> {
     [Status::Waitlist, Status::Booked, Status::Confirmed]
         .contains(&moved.status)
         .then_some(())
-        .ok_or_else(|| ApiError::BadRequest(format!("a {:?} appointment cannot move", moved.status)))?;
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!("a {:?} appointment cannot move", moved.status))
+        })?;
     let places = fit(&mut transaction, &moved, Some(moved.id)).await?;
     give_back(&mut transaction, tenant_id, id).await?;
     take(&mut transaction, tenant_id, id, &places, None).await?;
@@ -280,7 +310,10 @@ async fn move_to(pool: &Db, body: Changes) -> ApiResult<Appointment> {
     params(("tenant_id" = Uuid, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 404)),
 )]
-pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>) -> ApiResult<Appointment> {
+pub(crate) async fn delete(
+    State(ctx): State<AppContext>,
+    Input(key): Input<Key>,
+) -> ApiResult<Appointment> {
     let mut transaction = ctx.pool.begin().await?;
     let cancelled = change_status(&mut transaction, &key, CANCEL, None).await?;
     give_back(&mut transaction, key.tenant_id, key.id).await?;
@@ -302,12 +335,21 @@ pub(crate) async fn delete(State(ctx): State<AppContext>, Input(key): Input<Key>
     request_body(content = Object, description = "`{\"payment\": Payment}` to replace the payment, or `{}`"),
     responses((status = 200, body = inline(Appointment)), (status = 400), (status = 404), (status = 409)),
 )]
-pub(crate) async fn act(State(ctx): State<AppContext>, Input(action): Input<Action>) -> ApiResult<Appointment> {
+pub(crate) async fn act(
+    State(ctx): State<AppContext>,
+    Input(action): Input<Action>,
+) -> ApiResult<Appointment> {
     match action.verb {
         Verb::Book => book(&ctx.pool, &action).await,
         _ => {
             let mut transaction = ctx.pool.begin().await?;
-            let changed = change_status(&mut transaction, &action.key, action.verb.transition(), action.payment.as_ref()).await?;
+            let changed = change_status(
+                &mut transaction,
+                &action.key,
+                action.verb.transition(),
+                action.payment.as_ref(),
+            )
+            .await?;
             transaction.commit().await?;
             Ok(changed)
         }
@@ -328,10 +370,19 @@ async fn book(pool: &Db, action: &Action) -> ApiResult<Appointment> {
     .fetch_optional(&mut transaction)
     .await?;
     if let Some(waiting) = waiting {
-        let booked = Appointment { status: Status::Booked, ..waiting };
+        let booked = Appointment {
+            status: Status::Booked,
+            ..waiting
+        };
         fit(&mut transaction, &booked, Some(waiting.id)).await?;
     }
-    let booked = change_status(&mut transaction, &action.key, action.verb.transition(), action.payment.as_ref()).await?;
+    let booked = change_status(
+        &mut transaction,
+        &action.key,
+        action.verb.transition(),
+        action.payment.as_ref(),
+    )
+    .await?;
     Db::query("UPDATE reservations SET waitlist = false WHERE tenant_id = $1 AND owner_id = $2")
         .bind(action.key.tenant_id)
         .bind(action.key.id)
@@ -371,14 +422,17 @@ async fn change_status(
 
 /// Why a status change matched no row: the appointment is missing, or its status cannot move to `to`.
 async fn refusal(conn: &mut Tx, key: &Key, to: Status) -> ApiError {
-    let current: Result<Option<Status>, sqlx::Error> =
-        Db::query_scalar("SELECT status FROM appointments WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL")
-            .bind(key.tenant_id)
-            .bind(key.id)
-            .fetch_optional(conn)
-            .await;
+    let current: Result<Option<Status>, sqlx::Error> = Db::query_scalar(
+        "SELECT status FROM appointments WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL",
+    )
+    .bind(key.tenant_id)
+    .bind(key.id)
+    .fetch_optional(conn)
+    .await;
     match current {
-        Ok(Some(status)) => ApiError::BadRequest(format!("a {status:?} appointment cannot become {to:?}")),
+        Ok(Some(status)) => {
+            ApiError::BadRequest(format!("a {status:?} appointment cannot become {to:?}"))
+        }
         Ok(None) => ApiError::NotFound,
         Err(error) => error.into(),
     }

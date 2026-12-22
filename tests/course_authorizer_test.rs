@@ -1,16 +1,16 @@
 //! Integration tests verifying course authorization using wildcard educator grants.
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
 use chrono::Utc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use megh::{authorizer, Member};
+use megh::{Member, authorizer};
 
 fn create_educator_member() -> Member {
     Member {
@@ -48,8 +48,14 @@ async fn educator_auth_injector(mut req: Request<Body>, next: Next) -> Response 
 
 fn build_course_router() -> Router {
     let courses = Router::new()
-        .route("/courses", get(|| async { "courses-list" }).post(|| async { "course-created" }))
-        .route("/courses/{id}", get(|| async { "course-detail" }).patch(|| async { "course-updated" }))
+        .route(
+            "/courses",
+            get(|| async { "courses-list" }).post(|| async { "course-created" }),
+        )
+        .route(
+            "/courses/{id}",
+            get(|| async { "course-detail" }).patch(|| async { "course-updated" }),
+        )
         .layer(middleware::from_fn(authorizer));
 
     Router::new()

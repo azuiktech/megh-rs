@@ -9,7 +9,10 @@ pub const SQLITE_UUIDV7: &str = "(unhex(printf('%012x', CAST(unixepoch('subsec')
 /// A new SQLite database in a file of its own, so concurrent requests wait for each other as they would in production.
 pub async fn sqlite() -> Db {
     let path = std::env::temp_dir().join(format!("megh-{}.db", uuid::Uuid::now_v7()));
-    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true).foreign_keys(true);
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .foreign_keys(true);
     let db = Db::Sqlite(sqlx::SqlitePool::connect_with(options).await.unwrap());
     db.migrate().await.unwrap();
     db

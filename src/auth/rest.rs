@@ -34,8 +34,12 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match &self {
             Self::NotFound | Self::Database(sqlx::Error::RowNotFound) => StatusCode::NOT_FOUND,
-            Self::Database(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => StatusCode::BAD_REQUEST,
-            Self::Database(sqlx::Error::Database(error)) if error.is_unique_violation() => StatusCode::CONFLICT,
+            Self::Database(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::Database(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+                StatusCode::CONFLICT
+            }
             Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,
@@ -54,14 +58,25 @@ impl<T: DeserializeOwned + Validate, S: Send + Sync> FromRequest<S> for Input<T>
     async fn from_request(req: Request, state: &S) -> Result<Self, ApiError> {
         let bad = |e: &dyn std::fmt::Debug| ApiError::BadRequest(format!("{e:?}"));
         let (mut parts, body) = req.into_parts();
-        let Path(path) = Path::<HashMap<String, String>>::from_request_parts(&mut parts, state).await.map_err(|e| bad(&e))?;
-        let Params(serde_json::Value::Object(mut fields), _) = Params::<serde_json::Value>::from_request(Request::from_parts(parts, body), state).await.map_err(|e| bad(&e))? else {
+        let Path(path) = Path::<HashMap<String, String>>::from_request_parts(&mut parts, state)
+            .await
+            .map_err(|e| bad(&e))?;
+        let Params(serde_json::Value::Object(mut fields), _) =
+            Params::<serde_json::Value>::from_request(Request::from_parts(parts, body), state)
+                .await
+                .map_err(|e| bad(&e))?
+        else {
             return Err(ApiError::BadRequest("expected an object".into()));
         };
         fields.remove("tenant_id");
-        fields.extend(path.into_iter().map(|(name, value)| (name, serde_json::Value::String(value))));
+        fields.extend(
+            path.into_iter()
+                .map(|(name, value)| (name, serde_json::Value::String(value))),
+        );
         let value: T = serde_json::from_value(fields.into()).map_err(|e| bad(&e))?;
-        value.validate().map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        value
+            .validate()
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
         Ok(Input(value))
     }
 }
@@ -105,12 +120,16 @@ impl<T: Serialize> IntoResponse for Page<T> {
     }
 }
 
-fn parse_filter<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<aip_160::Filter>, D::Error> {
+fn parse_filter<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<aip_160::Filter>, D::Error> {
     let text = String::deserialize(deserializer)?;
     if text.trim().is_empty() {
         return Ok(None);
     }
-    aip_160::parse_filter(&text).map(Some).map_err(serde::de::Error::custom)
+    aip_160::parse_filter(&text)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 /// One row of a tenant by its key: `/tenants/{tenant_id}/<collection>/{id}`.

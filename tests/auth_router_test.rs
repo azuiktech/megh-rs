@@ -1,6 +1,6 @@
-use axum::http::{header, Request, StatusCode};
-use megh::auth::http::{auth_router, MeghAuthState};
+use axum::http::{Request, StatusCode, header};
 use megh::auth::OAuthProviderConfig;
+use megh::auth::http::{MeghAuthState, auth_router};
 use tower::ServiceExt;
 use tower_sessions::{MemoryStore, SessionManagerLayer};
 

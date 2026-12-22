@@ -72,13 +72,18 @@ impl Grant {
             .enumerate()
             .all(|(idx, &self_part)| {
                 let target_part = target_parts[idx];
-                self_part == "*" || self_part.split(',').any(|sp| sp == "*" || sp == target_part)
+                self_part == "*"
+                    || self_part
+                        .split(',')
+                        .any(|sp| sp == "*" || sp == target_part)
             })
     }
 
     /// True when every grant in `given` is implied by one of `held`.
     pub fn covered(held: &[Grant], given: &[Grant]) -> bool {
-        given.iter().all(|grant| held.iter().any(|own| own.implies(grant)))
+        given
+            .iter()
+            .all(|grant| held.iter().any(|own| own.implies(grant)))
     }
 }
 

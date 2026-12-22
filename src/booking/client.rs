@@ -10,8 +10,8 @@ use uuid::Uuid;
 use validator::Validate;
 
 use super::value::{Address, Attributes, Contact, Gender, Name};
-use crate::auth::rest::{ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 use crate::auth::crud;
+use crate::auth::rest::{ApiResult, AppContext, Changes, Input, Key, ListRequest, Page};
 
 /// Who books an appointment, a person or a pet.
 #[crate::entity(table = "clients", keys = ["tenant_id", "id"], timestamps, soft_delete, audit = shared)]
@@ -110,10 +110,7 @@ pub(crate) async fn create(
     request_body = Client,
     responses((status = 200, body = inline(Client)), (status = 404)),
 )]
-async fn replace(
-    State(ctx): State<AppContext>,
-    Input(client): Input<Client>,
-) -> ApiResult<Client> {
+async fn replace(State(ctx): State<AppContext>, Input(client): Input<Client>) -> ApiResult<Client> {
     crud::replace(&ctx.pool, client, None).await
 }
 
@@ -126,7 +123,10 @@ async fn replace(
     request_body(content = Client, description = "Only the fields to change; null clears a field; a column is replaced, never merged into."),
     responses((status = 200, body = inline(Client)), (status = 404)),
 )]
-pub(crate) async fn patch(State(ctx): State<AppContext>, Input(body): Input<Changes>) -> ApiResult<Client> {
+pub(crate) async fn patch(
+    State(ctx): State<AppContext>,
+    Input(body): Input<Changes>,
+) -> ApiResult<Client> {
     crud::patch::<Client>(&ctx.pool, body, None).await
 }
 

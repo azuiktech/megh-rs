@@ -10,6 +10,8 @@
 // - A send that cannot reach the server is queued, and the queue is sent in order when the browser is back online.
 // - With a `token` (a website's guest, #345), every call carries `Authorization: Bearer {token}` and no cookie: the
 //   stream is read with fetch (npm `eventsource`), since the browser's EventSource cannot send a header.
+// - A send the server answers with a status outside 2xx is refused (#392): it is dropped from the queue and `send`
+//   rejects, while `send_event` stays silent.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Chat } from '../src/messaging'
@@ -43,12 +45,15 @@ class FakeSource {
 let requests: { path: string; method: string; body: unknown }[]
 let sent: RequestInit[]
 let online: boolean
+/** The status the server answers with, by the sent body; 204 without one. */
+let answer: (body: unknown) => number
 let windowListeners: Record<string, (() => void)[]>
 
 beforeEach(() => {
   requests = []
   sent = []
   online = true
+  answer = () => 204
   windowListeners = {}
   vi.stubGlobal('EventSource', FakeSource)
   vi.stubGlobal('window', { addEventListener: (type: string, listener: () => void) => (windowListeners[type] ??= []).push(listener) })
@@ -56,7 +61,7 @@ beforeEach(() => {
     if (!online) throw new TypeError('Failed to fetch')
     sent.push(init ?? {})
     requests.push({ path: url.replace(base, ''), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body as string) : undefined })
-    return new Response(null, { status: 204 })
+    return new Response(null, { status: answer(requests.at(-1)!.body) })
   }))
 })
 
@@ -112,6 +117,31 @@ describe('chat', () => {
     online = true
     windowListeners.online.forEach((listener) => listener())
     await vi.waitFor(() => expect(requests.map((r) => r.body)).toEqual([{ body: { n: 1 } }, { body: { n: 2 } }]))
+  })
+
+  it.each([404, 500])('rejects a send refused with %i and does not send it again', async (status) => {
+    const chat = open()
+    answer = () => status
+    await expect(chat.send({ n: 1 })).rejects.toThrow()
+    answer = () => 204
+    windowListeners.online.forEach((listener) => listener())
+    await chat.send({ n: 2 })
+    expect(requests.map((r) => r.body)).toEqual([{ body: { n: 1 } }, { body: { n: 2 } }])
+  })
+
+  it('rejects only the refused one of two sends made together', async () => {
+    const chat = open()
+    answer = (body) => (JSON.stringify(body).includes('"n":1') ? 403 : 204)
+    const sends = await Promise.allSettled([chat.send({ n: 1 }), chat.send({ n: 2 })])
+    expect(sends.map((send) => send.status)).toEqual(['rejected', 'fulfilled'])
+    expect(requests.map((r) => r.body)).toEqual([{ body: { n: 1 } }, { body: { n: 2 } }])
+  })
+
+  it('rejects a refused send but not a refused event', async () => {
+    const chat = open()
+    answer = () => 403
+    await expect(chat.send_event('typing_on')).resolves.toBeUndefined()
+    await expect(chat.send({ n: 1 })).rejects.toThrow()
   })
 
   it('says it opened once its stream is open, and only once', async () => {

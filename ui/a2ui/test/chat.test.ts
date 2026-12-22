@@ -19,6 +19,8 @@
 // - A guest token (#345): when the guest route answers one, it is kept in the website's own storage and sent back as
 //   `Authorization: Bearer` to the guest route on the next visit, so a returning visitor is the same guest; the
 //   newest one answered is the one kept. The chat then follows and sends with that token, never with cookies.
+// - A refused send (#392) puts back the typed text, the quoted message and the open surfaces, with no error text.
+// - A message id is drawn once, however often it is heard (#392).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatElement } from '../src/chat';
@@ -53,11 +55,14 @@ class FakeSource {
 let requests: { path: string; body: unknown; init?: RequestInit }[];
 let clients: string[];
 let tokens: (string | undefined)[];
+/** The status the server answers a message with. */
+let answered: number;
 
 beforeEach(() => {
   requests = [];
   clients = ['c1', 'c2'];
   tokens = [];
+  answered = 200;
   FakeSource.all = [];
   vi.stubGlobal('EventSource', FakeSource);
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -68,7 +73,7 @@ beforeEach(() => {
       const token = tokens.shift();
       return new Response(JSON.stringify(token ? { client_id: clients.shift(), token, expires_in: 300 } : { client_id: clients.shift() }), { status: 200 });
     }
-    return new Response(JSON.stringify({}), { status: 200 });
+    return new Response(JSON.stringify({}), { status: path.endsWith('/messages') ? answered : 200 });
   }));
 });
 
@@ -255,6 +260,79 @@ describe('megh-chat', () => {
     ])));
     FakeSource.last.emit(topic('c1'), message('x2', 'client', text('s2', 'Monday'), [], 'x1'));
     await vi.waitFor(() => expect(drawn(chat)[1]?.querySelector('blockquote.reply')?.textContent?.trim()).toBe('Which day suits you?'));
+  });
+
+  describe('a refused send', () => {
+    const question = surface('s1', [
+      { id: 'root', component: 'Button', child: 'label', action: { event: { name: 'day', context: {} } } },
+      { id: 'label', component: 'Text', text: 'Monday' },
+    ]);
+    const closed = (chat: ChatElement) => drawn(chat)[0].querySelector('a2ui-surface')!.hasAttribute('data-closed');
+    const area = (chat: ChatElement) => chat.querySelector('form textarea') as HTMLTextAreaElement;
+
+    async function asked(): Promise<ChatElement> {
+      const chat = await open();
+      FakeSource.last.emit(topic('c1'), message('x1', 'member', question));
+      await vi.waitFor(() => expect(chat.querySelector('a2ui-surface button')).not.toBeNull());
+      answered = 500;
+      return chat;
+    }
+
+    function type(chat: ChatElement, said: string): void {
+      area(chat).value = said;
+      (chat.querySelector('form') as HTMLFormElement).requestSubmit();
+    }
+
+    it('puts back the typed text, with no error text', async () => {
+      const chat = await asked();
+      const before = chat.textContent!.replace(/\s+/g, ' ');
+      type(chat, 'Do you sell shampoo?');
+      await vi.waitFor(() => expect(area(chat).value).toBe('Do you sell shampoo?'));
+      await chat.updateComplete;
+      expect(chat.textContent!.replace(/\s+/g, ' ')).toBe(before);
+    });
+
+    it('puts back the quoted message', async () => {
+      const chat = await asked();
+      (Array.from(drawn(chat)[0].querySelectorAll('button')).find(button => button.textContent === 'Reply') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(chat.querySelector('.replying')).not.toBeNull());
+      type(chat, 'Tuesday');
+      await vi.waitFor(() => expect(posted('messages')).toHaveLength(1));
+      await vi.waitFor(() => expect(chat.querySelector('.replying')?.textContent ?? '').toContain('Monday'));
+      answered = 200;
+      type(chat, 'Tuesday');
+      await vi.waitFor(() => expect(posted('messages')).toHaveLength(2));
+      expect((posted('messages')[1] as { reply_to?: string }).reply_to).toBe('x1');
+    });
+
+    it('opens the surfaces again after typed text', async () => {
+      const chat = await asked();
+      type(chat, 'Tuesday');
+      await vi.waitFor(() => expect(posted('messages')).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(closed(chat)).toBe(false);
+    });
+
+    it('opens the surface again after a press', async () => {
+      const chat = await asked();
+      (chat.querySelector('a2ui-surface button') as HTMLButtonElement).click();
+      await vi.waitFor(() => expect(posted('messages')).toHaveLength(1));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(closed(chat)).toBe(false);
+    });
+  });
+
+  it('draws a message id heard twice once, and keeps it open', async () => {
+    const chat = await open();
+    FakeSource.last.emit(topic('c1'), message('g1', 'member', text('s1', 'Welcome')));
+    await vi.waitFor(() => expect(drawn(chat).length).toBe(1));
+    // a second tab's `opened` publishes the greeting again, its surface drawn anew
+    FakeSource.last.emit(topic('c1'), message('g1', 'member', text('s2', 'Welcome')));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await chat.updateComplete;
+    expect(drawn(chat)).toHaveLength(1);
+    expect(drawn(chat)[0].querySelectorAll('a2ui-surface')).toHaveLength(1);
+    expect(drawn(chat)[0].querySelector('a2ui-surface')!.hasAttribute('data-closed')).toBe(false);
   });
 
   describe('with a guest token', () => {

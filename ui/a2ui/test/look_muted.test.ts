@@ -5,6 +5,7 @@
 //   fill, grey where there is colour. The open surface sets none of them.
 // - A closed ChoicePicker's selected chip has its own foreground on the grey, set on the element the chat catalog draws
 //   a ChoicePicker with.
+// - The grey and the chip's foreground on it are a pair each, for a light and for a dark page.
 
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatElement } from '../src/chat';
@@ -50,7 +51,13 @@ function read(element: Element): string[] {
   return styles.flatMap(style => (style.cssText ?? '').match(/--a2ui-[\w-]+/g) ?? []);
 }
 
-const some = expect.any(String);
+/** The value with each variable it names replaced by what that variable is where the element is. */
+const resolved = (element: Element, value: string | undefined): string | undefined =>
+  value?.replace(/var\((--[\w-]+)\)/g, (named, name) => resolved(element, inherited(element, name)) ?? named);
+
+const grey = 'light-dark(#6b6b6b, #a0a0a0)';
+const onGrey = 'light-dark(#fff, #111)';
+const line = 'color-mix(in srgb, currentColor 18%, transparent)';
 
 /** A field, and what its closed look sets. */
 const fields: (Field & { muted: Record<string, unknown> })[] = [
@@ -64,15 +71,19 @@ const fields: (Field & { muted: Record<string, unknown> })[] = [
   },
   {
     component: 'CheckBox', props: { label: 'Agree' }, value: true, control: 'input',
-    muted: { '--a2ui-checkbox-background': 'transparent', 'accent-color': some },
+    muted: { '--a2ui-checkbox-background': 'transparent', 'accent-color': grey },
   },
   {
     component: 'Slider', props: { label: 'Score', max: 10 }, value: 5, control: 'input',
-    muted: { '--a2ui-slider-thumb-color': some, '--a2ui-slider-track-color': 'transparent' },
+    muted: { '--a2ui-slider-thumb-color': grey, '--a2ui-slider-track-color': 'transparent' },
   },
   {
     ...picker,
-    muted: { '--a2ui-choicepicker-chip-background-selected': some, '--a2ui-choicepicker-chip-border': some, '--a2ui-color-on-primary': some },
+    muted: {
+      '--a2ui-choicepicker-chip-background-selected': grey,
+      '--a2ui-choicepicker-chip-border': `1px solid ${line}`,
+      '--a2ui-color-on-primary': onGrey,
+    },
   },
 ];
 
@@ -82,7 +93,7 @@ describe('a field on a closed surface', () => {
     const names = Object.keys(field.muted);
     expect(read(closed.element)).toEqual(expect.arrayContaining(names.filter(name => name.startsWith('--'))));
 
-    const look = (control: Element) => Object.fromEntries(names.map(name => [name, inherited(control, name)]));
+    const look = (control: Element) => Object.fromEntries(names.map(name => [name, resolved(control, inherited(control, name))]));
     expect(look(closed.control)).toEqual(field.muted);
     expect(look(current.control)).toEqual(Object.fromEntries(names.map(name => [name, undefined])));
   });

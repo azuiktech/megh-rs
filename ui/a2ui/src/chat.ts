@@ -102,10 +102,11 @@ export class ChatElement extends LitElement {
   }
 
   #refusing(): Refusals {
-    return new Refusals(refusal => void this.#chat?.send(refusal));
+    return new Refusals(refusal => void this.#chat?.send(refusal).catch(error => console.warn(error)));
   }
 
   #heard(message: Message): void {
+    if (this.entries.some(kept => kept.message === message.id)) return;
     const entry = entryOf(message);
     if (entry) this.entries = [...this.entries, entry];
     this.open = opened(this.open, message);
@@ -162,15 +163,21 @@ export class ChatElement extends LitElement {
     return surfaces.length ? { a2uiRendererDataModel: { version: '1.0', surfaces: Object.fromEntries(surfaces) } } : undefined;
   }
 
-  /** Sends what the user says or taps, with the open surface's data, and closes that surface. */
-  #post(body: unknown, reply_to?: string): Promise<void> {
+  /** Sends what the user says or taps, with the open surface's data, and closes that surface; false, with the surface
+   *  open again, when the server refuses it. */
+  #post(body: unknown, reply_to?: string): Promise<boolean> {
     const metadata = this.#carried();
+    const held = this.open;
     this.open = [];
-    return this.#chat?.send(body, reply_to, metadata) ?? Promise.resolve();
+    const sent = this.#chat?.send(body, reply_to, metadata) ?? Promise.resolve();
+    return sent.then(() => true, () => {
+      this.open = this.open.length ? this.open : held;
+      return false;
+    });
   }
 
-  #answer(action: ActionPayload): Promise<void> {
-    return this.#post({ version: '1.0', action });
+  async #answer(action: ActionPayload): Promise<void> {
+    await this.#post({ version: '1.0', action });
   }
 
   #react(message: string, emoji: string): void {
@@ -197,9 +204,12 @@ export class ChatElement extends LitElement {
     area.value = '';
     if (!text) return;
     const typed = [{ version: '1.0', createSurface: { surfaceId: v7(), catalogId: chatCatalog.id, components: [{ id: 'root', component: 'Text', text }] } }];
-    const answers = this.replying?.message;
+    const quoted = this.replying;
     this.replying = undefined;
-    await this.#post(typed, answers);
+    if (!(await this.#post(typed, quoted?.message))) {
+      area.value ||= text;
+      this.replying ??= quoted;
+    }
     this.#stopped();
   }
 

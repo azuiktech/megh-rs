@@ -422,7 +422,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 - [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
 - [x] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
 - [x] Muting only what is off; the reaction row on hover or focus (issue #390)
-- [ ] A reply to the greeting, and a refused send keeps the typed text (issue #392)
+- [x] A reply to the greeting, and a refused send keeps the typed text (issue #392)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 

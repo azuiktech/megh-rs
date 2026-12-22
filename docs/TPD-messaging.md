@@ -350,12 +350,12 @@ megh carries messages between two parties, a person or a program, and reads none
 **Rules.**
 1. A surface is the sender's a2ui, sent and drawn unchanged: never renamed, wrapped or edited.
 2. The avatar, time and read mark are fields of the message, drawn around the surface. The read mark is an emoji character, as a reaction is.
-3. The open surface is the other side's surface in the newest message of the thread. A tap, anything the user sends, or a newer message closes it.
+3. The open surface is the other side's newest surface in the thread. A tap or any message the user sends closes it, and so does a newer message that is not an update of it; an update (`updateComponents`, `updateDataModel`) leaves it open. A reaction, typing or another signal closes nothing.
 4. A closed surface stays on screen with its values. Its inputs and postback buttons cannot be used; a button without a postback (`openUrl`) stays usable.
 5. A surface is non-blocking unless its `createSurface.metadata.extensions.megh_blocking` is `true`, which any sender, a model included, writes. While a blocking surface with a postback button is open, the typing box is off.
 6. A tap shows in the thread as the user's message: its `userMessage`, else the action's name.
 7. When the sender set `sendDataModel`, every message the user sends while that surface is open carries its data as `metadata.a2uiRendererDataModel`. Only the open surface is sent. A closed form shows the values it was sent with, after a reload too.
-8. A surface the chat cannot draw, an unknown component included, is answered once with a2ui's `error` message, from the library's own validation.
+8. A surface the chat cannot draw, an unknown component included, is answered with a2ui's `error` message, from the library's own validation, once: none is sent for a surface whose error is already in the thread, after a reload too.
 9. A host page may add its own catalogs.
 
 **Wire.**
@@ -391,10 +391,10 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 **Tests.** Each rule has a test that fails first: Rust tests for the builder, the message fields, storage and history; `ui/a2ui` tests on the real a2ui library; then a live run in a real browser with screenshots.
 
 **Work.**
-- [ ] Rules 1 and 2: surfaces unchanged, avatar, time and mark on the message (issue #385)
-- [ ] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
-- [ ] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
-- [ ] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
+- [x] Rules 1 and 2: surfaces unchanged, avatar, time and mark on the message (issue #385)
+- [x] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
+- [x] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
+- [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 

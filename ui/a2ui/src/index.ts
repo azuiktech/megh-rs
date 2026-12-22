@@ -1,7 +1,7 @@
 import { css, html, nothing, type PropertyValues } from 'lit';
 import { z } from 'zod';
 import { A2uiLitElement, Catalog, DynamicStringSchema, DynamicValueSchema } from '@a2ui/web_core/v1_0';
-import { closed } from './freeze';
+import { closed, MUTED } from './freeze';
 
 /** Where attachments go: the API base, the tenant and the member the signed-in client talks to. */
 export type Place = { base: string; tenant: string; member: string; token?: string };
@@ -37,12 +37,12 @@ export async function upload(place: Place, files: File[]): Promise<FileData[]> {
 export abstract class AttachmentElement extends A2uiLitElement<typeof AttachmentApi> {
   protected abstract readonly place: Place;
 
-  static styles = css`
+  static styles = [MUTED, css`
     :host { display: flex; flex-direction: column; gap: var(--a2ui-spacing-xs, 0.25rem); }
     ul { display: flex; flex-wrap: wrap; gap: var(--a2ui-spacing-s, 0.25rem); margin: 0; padding: 0; list-style: none; }
     li { display: flex; align-items: center; gap: var(--a2ui-spacing-xs, 0.25rem); padding: 2px 8px; border: var(--a2ui-border, 1px solid #ccc); border-radius: 999px; }
     button { border: none; background: none; cursor: pointer; font: inherit; }
-  `;
+  `];
 
   protected updated(changed: PropertyValues): void {
     super.updated(changed);

@@ -10,6 +10,7 @@ Format:
 ```
 
 ## 2026-12-22
+- Chat look: on a closed surface only what is off is muted, so a link button looks as it did and the attachment field is muted; a message's reaction picker and Reply show while it is pointed at or focused, and each message is focusable (issue #390)
 - Green checks: Rust formatted with rustfmt's defaults, clippy clean, both web packages linted with oxlint. Breaking: `Where::not` is now `std::ops::Not`, so calling it needs `use std::ops::Not` (PR #388, issue #387)
 - Chat surfaces: a sender's a2ui is sent and drawn unchanged; avatar, time and read mark are fields of the message; only the current surface can be used, and it can block typing; data, taps and drawing errors go back to the sender; `<megh-chat>` takes a host's catalogs and has a default look (bubbles, closed surfaces read as sent), which any host rule overrides. Breaking: `Icon` and `Notice.updates` are gone, `ReadMark` holds emoji, `messages` gains five columns (PR #389, issue #385)
 

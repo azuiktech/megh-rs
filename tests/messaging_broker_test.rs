@@ -14,7 +14,7 @@ use megh::Db;
 use megh::auth::AccessToken;
 use megh::auth::rest::AppContext;
 use megh::messaging::{
-    Action, Avatar, History, Icon, Message, Messaging, Notice, Party, Reaction, ReadMark, Signal,
+    Action, Avatar, History, Message, Messaging, Notice, Party, Reaction, ReadMark, Signal,
     Surface, TimeFormat,
 };
 use megh::{Broker, Grant, HistoryOptions, HistoryProvider, Topic, authorizer};
@@ -29,6 +29,13 @@ async fn tenant(pool: &Db, name: &str) -> Uuid {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+fn marks() -> ReadMark {
+    ReadMark {
+        sent: "✓".into(),
+        read: "✓✓".into(),
+    }
 }
 
 fn card(text: &str) -> Surface {
@@ -178,22 +185,19 @@ async fn typing_is_an_event_the_other_side_hears(pool: Db) {
             from: agent,
             to: ann,
             signal: Signal::TypingOn,
-            updates: vec![]
+            mark: None
         }
     );
     assert_eq!(next(&mut at_ann).await.signal, Signal::TypingOff);
     nothing(&mut at_agent).await;
 }
 
-dual!(avatar_timestamp_and_read_mark_are_set_once_and_frame_every_message);
-async fn avatar_timestamp_and_read_mark_are_set_once_and_frame_every_message(pool: Db) {
+dual!(avatar_timestamp_and_read_mark_are_set_once_and_go_on_every_message);
+async fn avatar_timestamp_and_read_mark_are_set_once_and_go_on_every_message(pool: Db) {
     let messaging = Messaging::new(pool.clone(), Broker::new(), tenant(&pool, "Salon").await)
         .with_avatar(|sender| Avatar::Image(format!("https://img.example.com/{sender}.png")))
         .with_timestamp(TimeFormat("%H:%M"))
-        .with_read_mark(ReadMark {
-            sent: Icon::name("check"),
-            read: Icon::name("doneAll"),
-        });
+        .with_read_mark(marks());
     let (agent_id, ann) = (Uuid::now_v7(), Party::Client(Uuid::now_v7()));
 
     let sent = messaging
@@ -201,28 +205,16 @@ async fn avatar_timestamp_and_read_mark_are_set_once_and_frame_every_message(poo
         .await
         .unwrap();
 
-    let all = components(&sent);
-    let image = all.iter().find(|c| c["component"] == "Image").unwrap();
     assert_eq!(
-        (image["variant"].clone(), image["url"].clone()),
-        (
-            json!("avatar"),
-            json!(format!("https://img.example.com/{agent_id}.png"))
-        )
+        sent.avatar,
+        Some(json!({"image": format!("https://img.example.com/{agent_id}.png")}))
     );
-    let time = all.iter().find(|c| c["variant"] == "caption").unwrap()["text"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let time = sent.time.clone().unwrap();
     assert!(time.len() == 5 && time.as_bytes()[2] == b':');
-    assert_eq!(
-        all.iter().find(|c| c["component"] == "Icon").unwrap()["name"],
-        json!({"@path": "/meta/mark"})
-    );
-    assert_eq!(
-        sent.body[0]["createSurface"]["dataModel"]["meta"]["mark"],
-        "check"
-    );
+    assert_eq!(sent.mark.as_deref(), Some("✓"));
+    assert!(!components(&sent).iter().any(|c| c["component"] == "Image"
+        || c["component"] == "Icon"
+        || c["variant"] == "caption"));
 }
 
 dual!(without_configuration_a_message_is_the_surface_alone);
@@ -247,11 +239,8 @@ async fn without_configuration_a_message_is_the_surface_alone(pool: Db) {
 
 dual!(reading_turns_the_mark_to_read_for_the_sender_and_in_history);
 async fn reading_turns_the_mark_to_read_for_the_sender_and_in_history(pool: Db) {
-    let messaging = Messaging::new(pool.clone(), Broker::new(), tenant(&pool, "Salon").await)
-        .with_read_mark(ReadMark {
-            sent: Icon::name("check"),
-            read: Icon::name("doneAll"),
-        });
+    let salon = tenant(&pool, "Salon").await;
+    let messaging = Messaging::new(pool.clone(), Broker::new(), salon).with_read_mark(marks());
     let (agent, ann) = (Party::Member(Uuid::now_v7()), Party::Client(Uuid::now_v7()));
     let mut at_agent = notices(&messaging, agent);
     settle().await;
@@ -264,22 +253,19 @@ async fn reading_turns_the_mark_to_read_for_the_sender_and_in_history(pool: Db) 
 
     let notice = next(&mut at_agent).await;
     assert_eq!(notice.signal, Signal::Read(sent.id));
-    let surface_id = sent.body[0]["createSurface"]["surfaceId"].clone();
-    assert_eq!(
-        notice.updates,
-        vec![
-            json!({"version": "1.0", "updateDataModel": {"surfaceId": surface_id, "path": "/meta/mark", "value": "doneAll"}})
-        ]
-    );
-    let stored = Db::query_scalar::<Value>("SELECT body FROM messages WHERE id = $1")
-        .bind(sent.id)
-        .fetch_one(&pool)
+    assert_eq!(notice.mark.as_deref(), Some("✓✓"));
+    let topic = Topic::new(format!("tenants/{salon}/clients/{}/members/*", ann.id()));
+    let kept = History::new(pool)
+        .fetch_history(
+            &topic,
+            &HistoryOptions {
+                since: None,
+                limit: None,
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(
-        stored[0]["createSurface"]["dataModel"]["meta"]["mark"],
-        "doneAll"
-    );
+    assert_eq!(kept[0].data["mark"], "✓✓");
 }
 
 dual!(a_reconnecting_browser_catches_up_from_the_database);
@@ -418,13 +404,12 @@ async fn the_browser_sends_answers_and_events_to_its_member(pool: Db) {
     assert_eq!(next(&mut noticed).await.signal, Signal::TypingOn);
 }
 
-dual!(filled_data_and_the_read_mark_share_the_data_model_and_labels_show_in_the_frame);
-async fn filled_data_and_the_read_mark_share_the_data_model_and_labels_show_in_the_frame(pool: Db) {
+dual!(filled_data_is_the_data_model_the_read_mark_is_on_the_message_and_labels_show_in_the_surface);
+async fn filled_data_is_the_data_model_the_read_mark_is_on_the_message_and_labels_show_in_the_surface(
+    pool: Db,
+) {
     let messaging = Messaging::new(pool.clone(), Broker::new(), tenant(&pool, "Salon").await)
-        .with_read_mark(ReadMark {
-            sent: Icon::name("check"),
-            read: Icon::name("doneAll"),
-        });
+        .with_read_mark(marks());
     let form = Surface::new()
         .text("Your email?")
         .filled(&json!({"email": "ada@example.com"}))
@@ -439,11 +424,11 @@ async fn filled_data_and_the_read_mark_share_the_data_model_and_labels_show_in_t
         .await
         .unwrap();
 
-    let model = &sent.body[0]["createSurface"]["dataModel"];
     assert_eq!(
-        (model["email"].clone(), model["meta"]["mark"].clone()),
-        (json!("ada@example.com"), json!("check"))
+        sent.body[0]["createSurface"]["dataModel"],
+        json!({"email": "ada@example.com"})
     );
+    assert_eq!(sent.mark.as_deref(), Some("✓"));
     assert!(components(&sent).iter().any(|c| c["text"] == "intake"));
 }
 
@@ -628,6 +613,10 @@ fn said(body: Value) -> Message {
         body,
         reply_to: None,
         reactions: Vec::new(),
+        avatar: None,
+        time: None,
+        mark: None,
+        metadata: Value::Null,
         created_at: chrono::Utc::now(),
     }
 }
@@ -763,17 +752,13 @@ async fn the_first_answer_stores_the_greeting_before_it(pool: Db) {
     );
 }
 
-// ── A ready-made a2ui surface, framed ───────────────────────────────────────────────────────────────────────────────
+// ── A ready-made a2ui surface ───────────────────────────────────────────────────────────────────────────────────────
 
-dual!(a_ready_made_surface_is_framed_and_keeps_its_data_model_beside_the_mark);
-async fn a_ready_made_surface_is_framed_and_keeps_its_data_model_beside_the_mark(pool: Db) {
-    let mark = ReadMark {
-        sent: Icon::name("check"),
-        read: Icon::name("doneAll"),
-    };
+dual!(a_ready_made_surface_is_sent_as_it_is_with_avatar_and_mark_on_the_message);
+async fn a_ready_made_surface_is_sent_as_it_is_with_avatar_and_mark_on_the_message(pool: Db) {
     let messaging = Messaging::new(pool.clone(), Broker::new(), tenant(&pool, "Salon").await)
         .with_avatar(|_| Avatar::Text("XS".into()))
-        .with_read_mark(mark);
+        .with_read_mark(marks());
     let ready = vec![
         json!({"version": "1.0", "createSurface": {"surfaceId": "order", "dataModel": {"status": "open"},
             "components": [{"id": "root", "component": "Text", "text": "Order 1042"}]}}),
@@ -781,27 +766,18 @@ async fn a_ready_made_surface_is_framed_and_keeps_its_data_model_beside_the_mark
 
     let sent = messaging
         .send(
-            Surface::a2ui(ready),
+            Surface::a2ui(ready.clone()),
             Party::Member(Uuid::now_v7()),
             Party::Client(Uuid::now_v7()),
         )
         .await
         .unwrap();
 
-    let create = &sent.body[0]["createSurface"];
-    assert_eq!(create["surfaceId"], "order");
+    assert_eq!(sent.body, Value::Array(ready));
     assert_eq!(
-        (
-            create["dataModel"]["status"].clone(),
-            create["dataModel"]["meta"]["mark"].clone()
-        ),
-        (json!("open"), json!("check"))
+        (sent.avatar, sent.mark.as_deref()),
+        (Some(json!({"text": "XS"})), Some("✓"))
     );
-    let all = create["components"].as_array().unwrap();
-    let root = all.iter().find(|c| c["id"] == "root").unwrap();
-    assert_eq!(root["children"], json!(["avatar", "body"]));
-    let body = all.iter().find(|c| c["id"] == "body").unwrap();
-    assert_eq!(body["children"][0], "content");
 }
 
 // ── Reply-to ────────────────────────────────────────────────────────────────────────────────────────────────────────

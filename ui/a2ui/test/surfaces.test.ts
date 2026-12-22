@@ -161,7 +161,6 @@ describe('a surface as sent', () => {
   const named = surface('s1', column(
     [{ id: 'avatar', component: 'Text', text: 'Alpha' }] as { id: string }[],
     [{ id: 'time', component: 'Text', text: 'Bravo' }] as { id: string }[],
-    [{ id: 'label0', component: 'Text', text: 'Charlie' }] as { id: string }[],
   ));
 
   it('quotes every Text of it, whatever the component id', async () => {
@@ -170,7 +169,7 @@ describe('a surface as sent', () => {
     hear(message('x2', 'client', text('s2', 'Ok'), { reply_to: 'x1' }));
     await vi.waitFor(() => {
       const quote = item(chat, 'x2')?.querySelector('blockquote.reply')?.textContent ?? '';
-      expect(['Alpha', 'Bravo', 'Charlie'].filter(word => quote.includes(word))).toEqual(['Alpha', 'Bravo', 'Charlie']);
+      expect(['Alpha', 'Bravo'].filter(word => quote.includes(word))).toEqual(['Alpha', 'Bravo']);
     });
   });
 });

@@ -10,7 +10,7 @@ Decided by the user:
 - **Tenant:** a scope bound once, when messaging is constructed. One tenant's messages never reach another.
 - **API:** `send(card, from, to)`; `send_event(signal, from, to)` for what is not a message (typing now, more such as waiting later); the backend listens with `on` and `on_event` the same way the browser does. No ids, surface ids or broker calls in user code.
 - **a2ui:** minimal code, structs and serde, a2ui 1.0 (trika-rs is a reference, not a dependency). Plain text is an a2ui `Text`. A fluent builder with canned helpers; one button alone, rows, columns and several cards work.
-- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text (`variant: "avatar"`); a timestamp; a read mark that is just an icon (`check`, `doneAll`). The client maps icon names to its icon set; `svgPath` is the rare case.
+- **Display, set once at construction, not per message:** the avatar is a function of the sender id returning an image, a vector or text (`variant: "avatar"`); a timestamp; a read mark that is an emoji character. All three are fields of the message, not parts of its surface (#385).
 - **Transport:** HTTP and SSE over the existing broker, very minimal glue, as kyrios-rs does it (store, then publish with the message id; a `HistoryProvider` reads the store). (a) a browser that is offline queues its sends; (b) the broker holds what is sent while the browser is away and delivers it on reconnect; (c) on reconnect the browser gets everything since the last it had, from the broker's queue or from the database. After a restart the browser fetches with `since`; the queue is not stored.
 - **Forms from a schema:** little helpers layered on the builder. A typed value is the body of a card, with an optional title and subtitle and a row of buttons (approve/reject, or send). A filled value is shown as fields; an empty or prefilled form is inputs from a JSON schema, an entity's own (`ToSchema`) or any schema. A receipt or a payment is a filled form; a client intake is a form from the client's schema. Raw a2ui is a schema with optional data filled.
 - **Labels:** a message may carry labels, plain strings shown with it.
@@ -343,7 +343,60 @@ let catalog = Catalog::basic()                                          // trika
 
 ## Decided, not built
 
-Nothing.
+### Chat surfaces (#385)
+
+megh carries messages between two parties, a person or a program, and reads none of their data. `<megh-chat>` draws the other side's a2ui and passes back what the user did. This replaces the frame inside surfaces, the `root` rename and the button-context copying described under Built.
+
+**Rules.**
+1. A surface is the sender's a2ui, sent and drawn unchanged: never renamed, wrapped or edited.
+2. The avatar, time and read mark are fields of the message, drawn around the surface. The read mark is an emoji character, as a reaction is.
+3. The open surface is the other side's surface in the newest message of the thread. A tap, anything the user sends, or a newer message closes it.
+4. A closed surface stays on screen with its values. Its inputs and postback buttons cannot be used; a button without a postback (`openUrl`) stays usable.
+5. A surface is non-blocking unless its `createSurface.metadata.extensions.megh_blocking` is `true`, which any sender, a model included, writes. While a blocking surface with a postback button is open, the typing box is off.
+6. A tap shows in the thread as the user's message: its `userMessage`, else the action's name.
+7. When the sender set `sendDataModel`, every message the user sends while that surface is open carries its data as `metadata.a2uiRendererDataModel`. Only the open surface is sent. A closed form shows the values it was sent with, after a reload too.
+8. A surface the chat cannot draw, an unknown component included, is answered once with a2ui's `error` message, from the library's own validation.
+9. A host page may add its own catalogs.
+
+**Wire.**
+```json
+{"id": "…", "from": {}, "to": {}, "avatar": {"image": "…"}, "time": "Tue 10:15", "mark": "✓",
+ "reply_to": null, "reactions": [], "body": [], "metadata": {}}
+{"kind": "event", "signal": {"read": "…"}, "mark": "✓✓"}
+```
+
+**Interfaces.**
+```rust
+impl Surface { pub fn blocking(self) -> Self; }          // builder surfaces; a model writes the extension itself
+pub struct ReadMark { pub sent: String, pub read: String }
+pub struct Message { /* … */ pub avatar: Option<Value>, pub time: Option<String>, pub mark: Option<String>, pub metadata: Value }
+pub struct Notice { /* … */ pub mark: Option<String> }   // replaces `updates`; `Icon` is removed
+```
+```ts
+chat.send(body, replyTo?, metadata?)                     // ui/sdk Chat; POST …/messages takes {body, reply_to?, metadata?}
+class ChatElement { catalogs: Catalog<ComponentApi>[] }  // property, not an attribute
+```
+
+**Calling code.**
+```rust
+messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).await?;
+```
+
+**Stored.** `messages` gains `avatar`, `time`, `mark`, `mark_read` and `metadata` in `0001_initial.sql`; an existing database is altered by hand.
+
+**Freezing.** The renderer has no read-only mode, so the chat derives the basic catalog (`Catalog.derive`, same id): each input and Button sets `inert` on itself once its surface is closed. Checked in the built-in browser: a frozen button sends nothing, a frozen field takes no focus, an `openUrl` button still opens.
+
+**Web chat source.** `ui/a2ui` is written afresh; typing, thinking, reactions, reply, the read mark, attachments, custom events, `moved` and the guest token keep working.
+
+**Tests.** Each rule has a test that fails first: Rust tests for the builder, the message fields, storage and history; `ui/a2ui` tests on the real a2ui library; then a live run in a real browser with screenshots.
+
+**Work.**
+- [ ] Rules 1 and 2: surfaces unchanged, avatar, time and mark on the message (issue #385)
+- [ ] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
+- [ ] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
+- [ ] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
+- [ ] Entity components (#381)
+- [ ] One form of editable and fixed fields (#370)
 
 ## Open
 

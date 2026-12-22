@@ -83,35 +83,15 @@ pub enum Avatar {
     Text(String),
 }
 
-/// An icon the client draws: a name it maps to its own icon set, or an SVG path.
-#[derive(Debug, Clone)]
-pub enum Icon {
-    Name(String),
-    Svg(String),
-}
-
-impl Icon {
-    pub fn name(name: impl Into<String>) -> Self {
-        Self::Name(name.into())
-    }
-
-    fn value(&self) -> Value {
-        match self {
-            Self::Name(name) => json!(name),
-            Self::Svg(path) => json!({"svgPath": path}),
-        }
-    }
-}
-
 /// A `chrono` format for the time shown under a message.
 #[derive(Debug, Clone, Copy)]
 pub struct TimeFormat(pub &'static str);
 
-/// The icons of a message that is sent and of one that is read.
+/// The emoji of a message that is sent and of one that is read.
 #[derive(Debug, Clone)]
 pub struct ReadMark {
-    pub sent: Icon,
-    pub read: Icon,
+    pub sent: String,
+    pub read: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -127,6 +107,20 @@ pub struct Message {
     pub reply_to: Option<Uuid>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// The sender's avatar, drawn beside the message.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub avatar: Option<Value>,
+    /// The time shown with the message.
+    #[serde(default)]
+    pub time: Option<String>,
+    /// The emoji of the message's read state.
+    #[serde(default)]
+    pub mark: Option<String>,
+    /// What the sender's renderer sent beside the body, such as a2ui's data model; megh does not read it.
+    #[serde(default)]
+    #[schema(value_type = Object)]
+    pub metadata: Value,
     pub created_at: DateTime<Utc>,
 }
 
@@ -157,14 +151,14 @@ impl Message {
     }
 }
 
-/// An event between the two sides; a read carries the a2ui updates that turn the read mark.
+/// An event between the two sides; a read carries the emoji of what was read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     pub from: Party,
     pub to: Party,
     pub signal: Signal,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub updates: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
 
 /// What travels on a pair's topic.
@@ -259,6 +253,10 @@ impl Row {
             body: self.body.0,
             reply_to: self.reply_to,
             reactions: self.reactions.0,
+            avatar: None,
+            time: None,
+            mark: None,
+            metadata: Value::Null,
             created_at: self.created_at,
         };
         let data = serde_json::to_value(Delivery::Message(message.clone())).unwrap_or_default();
@@ -376,25 +374,24 @@ impl Messaging {
         to: Party,
     ) -> Result<(), MessagingError> {
         let (client, member, _) = pair(from, to)?;
-        let updates = match &signal {
-            Signal::Read(up_to) => self.read(client, member, from, *up_to).await?,
-            Signal::Reacted { message, emoji } => self
-                .react(client, member, from, *message, emoji)
-                .await
-                .map(|_| Vec::new())?,
+        match &signal {
+            Signal::Read(up_to) => self.read(client, member, from, *up_to).await.map(drop)?,
+            Signal::Reacted { message, emoji } => {
+                self.react(client, member, from, *message, emoji).await?
+            }
             Signal::Opened
             | Signal::TypingOn
             | Signal::TypingOff
             | Signal::ThinkingOn
             | Signal::ThinkingOff
             | Signal::Moved(_)
-            | Signal::Custom(_) => Vec::new(),
+            | Signal::Custom(_) => (),
         };
         let data = serde_json::to_value(Delivery::Event(Notice {
             from,
             to,
             signal,
-            updates,
+            mark: None,
         }))
         .unwrap_or_default();
         self.broker
@@ -470,6 +467,10 @@ impl Messaging {
             body: self.body(&greeting, me),
             reply_to: None,
             reactions: Vec::new(),
+            avatar: None,
+            time: None,
+            mark: None,
+            metadata: Value::Null,
             created_at: Utc::now(),
         };
         let event = Event::new(
@@ -526,7 +527,7 @@ impl Messaging {
             mark: self
                 .read_mark
                 .as_ref()
-                .map(|mark| (mark.sent.value(), mark.read.value())),
+                .map(|mark| (json!(mark.sent), json!(mark.read))),
         }
     }
 

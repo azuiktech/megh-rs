@@ -1,6 +1,6 @@
 import { LitElement, html, nothing } from 'lit';
 import { property, state } from 'lit/decorators.js';
-import { MessageProcessor, basicCatalog, type ActionPayload, type ProcessableMessagePayload } from '@a2ui/web_core/v1_0';
+import { MessageProcessor, basicCatalog, type ActionPayload, type Catalog, type ComponentApi, type ProcessableMessagePayload } from '@a2ui/web_core/v1_0';
 import '@a2ui/lit';
 import { Chat, type Message, type Notice, type Party, type Reaction, type Signal } from '@megh/auth';
 import { v7 } from 'uuid';
@@ -39,6 +39,8 @@ export class ChatElement extends LitElement {
   @property() events = '';
   @property() tenant = '';
   @property() member = '';
+  /** The host page's own catalogs. */
+  @property({ attribute: false }) catalogs: Catalog<ComponentApi>[] = [];
 
   @state() private entries: Entry[] = [];
   @state() private typing = false;
@@ -116,7 +118,6 @@ export class ChatElement extends LitElement {
   }
 
   #noticed(notice: Notice): void {
-    if (notice.updates) this.#draw(notice.updates);
     const signal = notice.signal;
     if (signal === 'typing_on' || signal === 'typing_off') this.typing = signal === 'typing_on';
     if (signal === 'thinking_on' || signal === 'thinking_off') this.thinking = signal === 'thinking_on';

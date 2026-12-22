@@ -474,6 +474,11 @@ impl Surface {
         }
     }
 
+    /// The surface, sent as blocking: while it is open the typing box is off.
+    pub fn blocking(self) -> Self {
+        unimplemented!("#385")
+    }
+
     /// The a2ui 1.0 messages that create the surface `surface_id` and fill it.
     pub fn messages(&self, surface_id: &str) -> Vec<Value> {
         self.framed(surface_id, &Frame::default())

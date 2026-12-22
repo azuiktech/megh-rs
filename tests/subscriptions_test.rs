@@ -280,7 +280,10 @@ async fn plans_are_found_by_id_and_sku_and_listed_when_active(pool: Db) {
 
     assert_eq!(billing.plan(pro.id).await.unwrap(), pro);
     assert_eq!(billing.plan_by_sku("pro").await.unwrap(), pro);
-    assert_eq!(billing.list_plans().await.unwrap(), [pro.clone()]);
+    assert_eq!(
+        billing.list_plans().await.unwrap(),
+        std::slice::from_ref(&pro)
+    );
     assert!(matches!(
         billing.plan_by_sku("missing").await,
         Err(BillingError::NotFound)

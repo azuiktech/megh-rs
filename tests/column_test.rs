@@ -18,7 +18,7 @@ fn sorted(mut names: Vec<&'static str>) -> Vec<&'static str> {
 fn client_metadata() {
     assert_eq!(Client::TABLE_NAME, "clients");
     assert_eq!(Client::PRIMARY_KEY, ["tenant_id", "id"]);
-    assert!(Client::SOFT_DELETE);
+    const { assert!(Client::SOFT_DELETE) };
     assert_eq!(Client::AUDIT, AuditPolicy::Shared);
     assert_eq!(
         sorted(Client::COLUMNS.to_vec()),
@@ -63,7 +63,7 @@ struct Plain {
 fn nothing_is_injected_unless_asked_for() {
     assert_eq!(Plain::COLUMNS, ["tenant_id", "plain_id", "body"]);
     assert_eq!(Plain::PRIMARY_KEY, ["tenant_id", "plain_id"]);
-    assert!(!Plain::SOFT_DELETE);
+    const { assert!(!Plain::SOFT_DELETE) };
     assert_eq!(Plain::AUDIT, AuditPolicy::Disabled);
 }
 

@@ -47,7 +47,7 @@ fn app(pool: Db, tenant: Uuid) -> Router {
         Numbering::new("PAY", "-", Middle::None, 4).unwrap(),
     );
     let (api, _) = megh::billing::router().split_for_parts();
-    let grants = vec![
+    let grants = [
         format!("tenants:read:{tenant}"),
         "payments:*".to_string(),
         "trades:*".to_string(),
@@ -400,7 +400,7 @@ async fn each_tenants_payments_are_numbered_apart_and_the_app_must_give_its_ids(
     );
 
     let (api, _) = megh::billing::router().split_for_parts();
-    let grants = vec![
+    let grants = [
         format!("tenants:read:{mine}"),
         "payments:*".to_string(),
         "trades:*".to_string(),

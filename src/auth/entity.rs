@@ -116,17 +116,6 @@ impl Where {
         Where::new("1 = 1", vec![])
     }
 
-    /// Rows not matching.
-    pub fn not(self) -> Where {
-        let wrap = |text: String| format!("NOT ({text})");
-        Where {
-            standard: wrap(self.standard),
-            postgres: wrap(self.postgres),
-            sqlite: wrap(self.sqlite),
-            params: self.params,
-        }
-    }
-
     fn join(mut self, operator: &str, other: Where) -> Where {
         let join = |left: String, right: String| format!("({left}) {operator} ({right})");
         self.params.extend(other.params);
@@ -134,6 +123,21 @@ impl Where {
             standard: join(self.standard, other.standard),
             postgres: join(self.postgres, other.postgres),
             sqlite: join(self.sqlite, other.sqlite),
+            params: self.params,
+        }
+    }
+}
+
+impl std::ops::Not for Where {
+    type Output = Where;
+
+    /// Rows not matching.
+    fn not(self) -> Where {
+        let wrap = |text: String| format!("NOT ({text})");
+        Where {
+            standard: wrap(self.standard),
+            postgres: wrap(self.postgres),
+            sqlite: wrap(self.sqlite),
             params: self.params,
         }
     }

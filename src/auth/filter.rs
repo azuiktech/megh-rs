@@ -6,6 +6,7 @@
 //! `service_ids:<id>`      → the value is an element of a list column, or of a JSON array under `attributes`
 
 use aip_160::{Comparator, Expression, Filter, Restriction, Value as Literal};
+use std::ops::Not;
 
 use crate::auth::entity::{Table, Where};
 use crate::auth::rest::{ApiError, ApiResult};

@@ -77,7 +77,7 @@ async fn node(pool: &Db, parent_id: Option<Uuid>, name: &str) -> Node {
 
 async fn row(pool: &Db, table: &str, parent_column: &str, parent: Uuid) -> Uuid {
     let id = Uuid::now_v7();
-    Db::query(&format!(
+    Db::query(format!(
         "INSERT INTO {table} (id, {parent_column}) VALUES ($1, $2)"
     ))
     .bind(id)
@@ -89,7 +89,7 @@ async fn row(pool: &Db, table: &str, parent_column: &str, parent: Uuid) -> Uuid 
 }
 
 async fn deleted_at(pool: &Db, table: &str, id: Uuid) -> Option<DateTime<Utc>> {
-    Db::query_scalar(&format!("SELECT deleted_at FROM {table} WHERE id = $1"))
+    Db::query_scalar(format!("SELECT deleted_at FROM {table} WHERE id = $1"))
         .bind(id)
         .fetch_one(pool)
         .await

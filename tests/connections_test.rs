@@ -42,10 +42,13 @@ async fn tenant(pool: &Db) -> Uuid {
 }
 
 fn grants(tenant: Uuid) -> Vec<Grant> {
-    [format!("connections:*"), format!("tenants:read:{tenant}")]
-        .iter()
-        .map(Grant::new)
-        .collect()
+    [
+        "connections:*".to_string(),
+        format!("tenants:read:{tenant}"),
+    ]
+    .iter()
+    .map(Grant::new)
+    .collect()
 }
 
 fn app(pool: &Db, grants: Vec<Grant>) -> Router {

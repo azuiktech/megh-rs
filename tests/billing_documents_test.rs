@@ -317,7 +317,7 @@ async fn deleting_an_trade_deletes_its_lines_and_payments(pool: Db) {
         ("billing_trade_lines", billed.id),
         ("billing_payments", paid.id),
     ] {
-        let deleted: bool = Db::query_scalar(&format!(
+        let deleted: bool = Db::query_scalar(format!(
             "SELECT deleted_at IS NOT NULL FROM {table} WHERE id = $1"
         ))
         .bind(id)

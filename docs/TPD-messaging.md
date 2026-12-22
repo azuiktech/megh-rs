@@ -383,7 +383,9 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 
 **Look.** `<megh-chat>` adds one default stylesheet to the page it is in (`<style data-megh-chat>`, once, however many chats). Every rule is under `:where()`, so any rule of the host's wins.
 - The client's messages (the person using the chat) are bubbles on the right, the other side's on the left; the time and read mark sit under the message; the typing box is a rounded bar.
-- A closed surface's `a2ui-surface` carries `data-closed`; the open one does not. Under it the `--a2ui-*` variables make each field's value read as plain text and each button muted. A link button stays usable.
+- A closed surface's `a2ui-surface` carries `data-closed`; the open one does not. Under it the `--a2ui-*` variables make each field's value read as plain text.
+- Only what is off is muted: an `inert` button or attachment field draws itself at half opacity (`:host([inert])`); a link button looks as it did (#390).
+- A message's reaction picker and Reply are hidden until the pointer is over it or it has focus; each message is focusable (`tabindex="0"`), so a tap shows them (#390).
 - While the typing box is off (rule 5), its placeholder is "Choose an option above".
 
 ```ts
@@ -402,6 +404,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 - [x] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
 - [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
 - [x] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
+- [x] Muting only what is off; the reaction row on hover or focus (issue #390)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 

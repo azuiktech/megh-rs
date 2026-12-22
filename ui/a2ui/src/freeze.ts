@@ -11,6 +11,9 @@ type Drawn = A2uiLitElement<ComponentApi>;
 /** A button fills the width it is in; no `--a2ui-*` variable does that. */
 const WIDE = css`:host { display: grid; }`;
 
+/** How an element that is off shows it. */
+export const MUTED = css`:host([inert]) { opacity: 0.5; }`;
+
 export const closed = (element: Drawn): boolean => element.controller?.surfaceExtensions?.[CLOSED] === true;
 
 /** Whether a component's action is sent back to the agent, unlike a function run in the browser. */
@@ -39,7 +42,7 @@ const button = (element: Drawn): boolean => closed(element) && postback(element.
 export const chatCatalog = basicCatalog.derive({
   catalogId: basicCatalog.id,
   components: [...basicCatalog.components.values()].map(api => {
-    if (api.name === 'Button') return freezing(api, button, [WIDE]);
+    if (api.name === 'Button') return freezing(api, button, [WIDE, MUTED]);
     return INPUTS.has(api.name) ? freezing(api, closed) : api;
   }),
 });

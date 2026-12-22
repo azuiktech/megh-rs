@@ -220,7 +220,7 @@ export class ChatElement extends LitElement {
   }
 
   #entry(entry: Entry) {
-    return html`<li data-from=${entry.from} data-message=${entry.message}>
+    return html`<li data-from=${entry.from} data-message=${entry.message} tabindex="0">
       ${entry.avatar ? picture(entry.avatar) : nothing}
       ${this.#quote(entry)}
       ${entry.surfaces.map(id => html`<a2ui-surface ?data-closed=${!this.open.includes(id)} .surface=${this.#processor?.model.getSurface(id)}></a2ui-surface>`)}

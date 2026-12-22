@@ -381,6 +381,15 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 
 **Stored.** `messages` gains `avatar`, `time`, `mark`, `mark_read` and `metadata` in `0001_initial.sql`; an existing database is altered by hand.
 
+**Look.** `<megh-chat>` adds one default stylesheet to the page it is in (`<style data-megh-chat>`, once, however many chats). Every rule is under `:where()`, so any rule of the host's wins.
+- The other side's messages are bubbles on the left, the member's on the right; the time and read mark sit under the message; the typing box is a rounded bar.
+- A closed surface's `a2ui-surface` carries `data-closed`; the open one does not. Under it the `--a2ui-*` variables make each field's value read as plain text and each button muted. A link button stays usable.
+- While the typing box is off (rule 5), its placeholder is "Choose an option above".
+
+```ts
+<a2ui-surface data-closed .surface=${surface}></a2ui-surface>   // closed; a host styles megh-chat a2ui-surface[data-closed]
+```
+
 **Freezing.** The renderer has no read-only mode, so the chat derives the basic catalog (`Catalog.derive`, same id): each input and Button sets `inert` on itself once its surface is closed. Checked in the built-in browser: a frozen button sends nothing, a frozen field takes no focus, an `openUrl` button still opens.
 
 **Web chat source.** `ui/a2ui` is written afresh; typing, thinking, reactions, reply, the read mark, attachments, custom events, `moved` and the guest token keep working.
@@ -392,6 +401,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 - [x] Rules 3 to 5: one open surface, freezing, blocking (issues #385, #380)
 - [x] Rules 6 and 7: the tap in the thread, data with the message (issue #385)
 - [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
+- [ ] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 
@@ -405,7 +415,6 @@ Only the unmarked items under Work.
 - `on` subscribes in a spawned task, so a message sent in the same instant as `on` is called may not be heard live (it is in history).
 - The browser's offline queue is in memory: a page reload while offline loses it.
 - A host page's own catalog decides for itself whether its inputs stay usable after their surface closes: the chat freezes the basic catalog and `Attachment` only.
-- A closed surface looks as it did: its controls are `inert`, and any greying is the host page's.
 - The event stream marks no end of history, so an `error` waits for 500 ms without a message; a history delivery stalled longer than that can send it twice.
 - Messages posted from the browser carry no avatar, time or mark: the route's `Messaging` has none configured.
 - `<megh-chat>` takes its client from the guest route (cases A and B); case C's bearer token is not carried by the element.

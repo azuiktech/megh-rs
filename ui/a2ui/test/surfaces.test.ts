@@ -527,3 +527,54 @@ describe("a host page's catalog", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe('a broken callRendererFunction, whose error carries a functionCallId and no surfaceId', () => {
+  // no callFunction
+  const broken = (functionCallId: string) => [{ version: '1.0', callRendererFunction: { functionCallId } }];
+  const calls = () => sent.map(posted => (posted.body as { error?: { functionCallId?: string } }).error?.functionCallId);
+  const quiet = () => new Promise(resolve => setTimeout(resolve, 300));
+
+  it('is not answered again after a reload', async () => {
+    await open();
+    hear(message('x1', 'member', broken('f1')));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    const answered = sent[0].body;
+    expect(calls()).toEqual(['f1']);
+
+    // reload: the history holds the broken call, the error sent for it, and a broken surface not yet answered
+    document.body.innerHTML = '';
+    FakeSource.last = undefined;
+    sent = [];
+    await open();
+    hear(message('x1', 'member', broken('f1')));
+    hear(message('x2', 'client', answered));
+    hear(message('x3', 'member', surface('s2', [{ id: 'root', component: 'Hologram' }])));
+
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await quiet();
+    expect(sent.map(posted => posted.body.error?.surfaceId)).toEqual(['s2']);
+  });
+
+  it('leaves the open surface open when its error is heard', async () => {
+    const chat = await open();
+    hear(message('x1', 'member', broken('f1')));
+    hear(message('x2', 'member', surface('s1', button('Go'))));
+    const go = await control(chat, 'x2', 'button');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(inert(go)).toBe(false);
+
+    hear(message('x3', 'client', sent[0].body));
+    await quiet();
+    expect(inert(go)).toBe(false);
+  });
+
+  it('is reported once for each function call', async () => {
+    await open();
+    hear(message('x1', 'member', broken('f1')));
+    hear(message('x2', 'member', broken('f2')));
+
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await quiet();
+    expect(calls()).toEqual(['f1', 'f2']);
+  });
+});

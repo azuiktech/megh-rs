@@ -3,13 +3,18 @@ import { z } from 'zod';
 
 export type Errors = ReturnType<MessageProcessor<ComponentApi>['processMessagesWithErrors']>;
 
-/** a2ui's `error` about a surface, as it is in the thread. */
-export const Refusal = z.object({ error: z.object({ surfaceId: z.string() }) });
+/** a2ui's `error`, as it is in the thread, read as what it is about: its surface, else its function call. */
+export const Refusal = z.object({
+  error: z.union([
+    z.object({ surfaceId: z.string() }).transform(error => error.surfaceId),
+    z.object({ functionCallId: z.string() }).transform(error => error.functionCallId),
+  ]),
+});
 
 /** The stream marks no end of its history, so an error waits until no message has arrived for this long. */
 const QUIET_MS = 500;
 
-/** The errors of surfaces the chat cannot draw: one a surface, none for a surface whose error is in the thread. */
+/** The errors of what the chat cannot draw or call: one for each, none for one whose error is in the thread. */
 export class Refusals {
   #waiting = new Map<string, Errors[number]>();
   #answered = new Set<string>();
@@ -19,11 +24,11 @@ export class Refusals {
 
   /** Takes a message of the thread, with the errors of drawing it. */
   heard(body: unknown, errors: Errors): void {
-    const said = Refusal.safeParse(body).data?.error.surfaceId;
+    const said = Refusal.safeParse(body).data?.error;
     if (said !== undefined) this.#answered.add(said);
     errors.forEach(refusal => {
-      const surfaceId = ('surfaceId' in refusal.error && refusal.error.surfaceId) || '';
-      if (!this.#waiting.has(surfaceId)) this.#waiting.set(surfaceId, refusal);
+      const about = Refusal.safeParse(refusal).data?.error ?? '';
+      if (!this.#waiting.has(about)) this.#waiting.set(about, refusal);
     });
     this.clear();
     if (this.#waiting.size) this.#timer = setTimeout(() => this.#answer(), QUIET_MS);
@@ -35,9 +40,9 @@ export class Refusals {
   }
 
   #answer(): void {
-    this.#waiting.forEach((refusal, surfaceId) => {
-      if (!this.#answered.has(surfaceId)) this.send(refusal);
-      this.#answered.add(surfaceId);
+    this.#waiting.forEach((refusal, about) => {
+      if (!this.#answered.has(about)) this.send(refusal);
+      this.#answered.add(about);
     });
     this.#waiting.clear();
   }

@@ -67,7 +67,8 @@ export interface ChatConfig {
   token?: string
 }
 
-type Outgoing = { path: string; payload: unknown }
+/** A queued call; `refused` is the status outside 2xx the server answered it with. */
+type Outgoing = { path: string; payload: unknown; refused?: number }
 type Source = Pick<EventSource, 'addEventListener' | 'close'>
 
 /** Fetch with `Authorization: Bearer {token}`. */
@@ -82,8 +83,8 @@ const stream = (url: string, token?: string): Source =>
   token ? new BearerSource(url, { fetch: bearing(token) }) : new EventSource(url, { withCredentials: true })
 
 /** A client's conversation with one member: hears it over the events stream, says `opened` once that stream first
- *  opens (so the member's answer cannot arrive before it is heard), sends over HTTP, and keeps what it cannot send
- *  until the browser is back online. */
+ *  opens (so the member's answer cannot arrive before it is heard), sends over HTTP, keeps what it cannot send until the
+ *  browser is back online, and drops what the server refuses. */
 export class Chat {
   #config: ChatConfig
   #source: Source
@@ -109,9 +110,12 @@ export class Chat {
     this.#notices.push(listener)
   }
 
-  /** Sends `body`; with `reply_to`, as the answer to that message; `metadata` goes beside the body. */
-  send(body: unknown, reply_to?: string, metadata?: unknown): Promise<void> {
-    return this.#enqueue({ path: 'messages', payload: { body, reply_to, metadata } })
+  /** Sends `body`; with `reply_to`, as the answer to that message; `metadata` goes beside the body. Rejects when the
+   *  server refuses it. */
+  async send(body: unknown, reply_to?: string, metadata?: unknown): Promise<void> {
+    const outgoing: Outgoing = { path: 'messages', payload: { body, reply_to, metadata } }
+    await this.#enqueue(outgoing)
+    if (outgoing.refused) throw new Error(`message refused with ${outgoing.refused}`)
   }
 
   send_event(signal: Signal): Promise<void> {
@@ -133,24 +137,34 @@ export class Chat {
     return this.#flush()
   }
 
-  /** Sends the queue in order; stops at the first send that cannot reach the server and keeps the rest. */
+  /** Sends the queue in order, one drain after another; a drain stops at the first send that cannot reach the server and
+   *  keeps the rest. */
   #flush(): Promise<void> {
-    this.#flushing ??= this.#drain().finally(() => (this.#flushing = undefined))
-    return this.#flushing
+    const drain = (): Promise<void> => this.#drain()
+    const flushing = this.#flushing?.then(drain, drain) ?? drain()
+    const settled = (): void => {
+      if (this.#flushing === flushing) this.#flushing = undefined
+    }
+    void flushing.then(settled, settled)
+    this.#flushing = flushing
+    return flushing
   }
 
   async #drain(): Promise<void> {
     const [first] = this.#queue
-    if (!first || !(await this.#post(first))) return
+    const answer = first && (await this.#post(first))
+    if (!answer) return
+    if (!answer.ok) first.refused = answer.status
     this.#queue.shift()
     return this.#drain()
   }
 
-  async #post({ path, payload }: Outgoing): Promise<boolean> {
+  /** The server's answer; none when it cannot be reached. */
+  async #post({ path, payload }: Outgoing): Promise<Response | undefined> {
     const { base, tenant, member, token } = this.#config
     const url = `${base}/tenants/${tenant}/members/${member}/${path}`
     const init: RequestInit = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }
     const sent = token ? bearing(token)(url, init) : fetch(url, { ...init, credentials: 'include' })
-    return sent.then(() => true, () => false)
+    return sent.catch(() => undefined)
   }
 }

@@ -752,6 +752,269 @@ async fn the_first_answer_stores_the_greeting_before_it(pool: Db) {
     );
 }
 
+// ── The greeting's id (#392) ──
+//
+// The greeting a client is shown and the one stored are one message: a UUID v7 with the time of the client's id, its own
+// for each client and member. A `reply_to` of it is kept while the pair has no member message; any other id not of the
+// pair is 404. The greeting is stored when the pair has no message older than the answer.
+
+/// Says `ann` opened her chat with `member` and answers the greeting she is shown.
+async fn greeted(
+    messaging: &Messaging,
+    at_ann: &mut Receiver<Message>,
+    ann: Uuid,
+    member: Uuid,
+) -> Message {
+    messaging
+        .send_event(Signal::Opened, Party::Client(ann), Party::Member(member))
+        .await
+        .unwrap();
+    next(at_ann).await
+}
+
+/// The stored messages of the pair, as history shows them.
+async fn history(pool: &Db, tenant: Uuid, client: Uuid, member: Uuid) -> Vec<Message> {
+    let topic = Topic::new(format!(
+        "tenants/{tenant}/clients/{client}/members/{member}"
+    ));
+    let options = HistoryOptions {
+        since: None,
+        limit: None,
+    };
+    History::new(pool.clone())
+        .fetch_history(&topic, &options)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|event| serde_json::from_value(event.data).unwrap())
+        .collect()
+}
+
+fn typed(text: &str) -> Value {
+    json!([{"version": "1.0", "createSurface": {"surfaceId": "t1", "components": [{"id": "root", "component": "Text", "text": text}]}}])
+}
+
+dual!(the_greeting_shown_and_the_greeting_stored_are_one_message);
+async fn the_greeting_shown_and_the_greeting_stored_are_one_message(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker, salon);
+    let (agent, ann) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut heard = messages(&greeter, Party::Member(agent));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+    let shown = greeted(&greeter, &mut at_ann, ann, agent).await;
+
+    greeter
+        .send(
+            Surface::new().text("Hello"),
+            Party::Client(ann),
+            Party::Member(agent),
+        )
+        .await
+        .unwrap();
+    next(&mut heard).await;
+
+    let kept = history(&pool, salon, ann, agent).await;
+    assert_eq!(kept[0].from, Party::Member(agent));
+    assert_eq!(kept[0].id, shown.id);
+}
+
+dual!(the_greetings_id_is_a_uuid_v7_with_the_time_of_the_clients_id);
+async fn the_greetings_id_is_a_uuid_v7_with_the_time_of_the_clients_id(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker, salon);
+    let (agent, ann) = (Uuid::now_v7(), Uuid::now_v7());
+    let _heard = messages(&greeter, Party::Member(agent));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+
+    let shown = greeted(&greeter, &mut at_ann, ann, agent).await;
+
+    assert_eq!(shown.id.get_version_num(), 7);
+    assert_eq!(
+        shown.id.get_timestamp().map(|time| time.to_unix()),
+        ann.get_timestamp().map(|time| time.to_unix())
+    );
+}
+
+dual!(a_client_greeted_again_by_a_member_is_shown_the_same_message);
+async fn a_client_greeted_again_by_a_member_is_shown_the_same_message(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker, salon);
+    let (agent, other, ann) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let _heard = messages(&greeter, Party::Member(agent));
+    let _heard_by_other = messages(&greeter, Party::Member(other));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+
+    let first = greeted(&greeter, &mut at_ann, ann, agent).await;
+    let again = greeted(&greeter, &mut at_ann, ann, agent).await;
+    let elsewhere = greeted(&greeter, &mut at_ann, ann, other).await;
+
+    assert_eq!(again.id, first.id);
+    assert_ne!(elsewhere.id, first.id);
+}
+
+dual!(the_first_message_can_reply_to_the_greeting_shown);
+async fn the_first_message_can_reply_to_the_greeting_shown(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker.clone(), salon);
+    let (agent, other, ann) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    let mut heard = messages(&greeter, Party::Member(agent));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+    let shown = greeted(&greeter, &mut at_ann, ann, agent).await;
+    let app = app(pool.clone(), broker, salon, ann);
+    let uri = format!("/api/v1/tenants/{salon}/members/{agent}/messages");
+
+    let unknown = post(
+        &app,
+        &uri,
+        json!({"body": typed("Hi"), "reply_to": Uuid::now_v7()}),
+    )
+    .await;
+    let another_pairs = post(
+        &app,
+        &format!("/api/v1/tenants/{salon}/members/{other}/messages"),
+        json!({"body": typed("Hi"), "reply_to": shown.id}),
+    )
+    .await;
+    let replied = post(
+        &app,
+        &uri,
+        json!({"body": typed("Hi"), "reply_to": shown.id}),
+    )
+    .await;
+
+    assert_eq!(
+        (unknown, another_pairs, replied),
+        (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, StatusCode::OK)
+    );
+    next(&mut heard).await;
+    let kept = history(&pool, salon, ann, agent)
+        .await
+        .into_iter()
+        .map(|message| (message.id == shown.id, message.reply_to))
+        .collect::<Vec<_>>();
+    assert_eq!(kept, [(true, None), (false, Some(shown.id))]);
+}
+
+dual!(a_later_message_can_reply_to_the_greeting_shown);
+async fn a_later_message_can_reply_to_the_greeting_shown(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker.clone(), salon);
+    let (agent, ann) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut heard = messages(&greeter, Party::Member(agent));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+    let shown = greeted(&greeter, &mut at_ann, ann, agent).await;
+    let app = app(pool.clone(), broker, salon, ann);
+    let uri = format!("/api/v1/tenants/{salon}/members/{agent}/messages");
+    assert_eq!(
+        post(&app, &uri, json!({"body": typed("Hello")})).await,
+        StatusCode::OK
+    );
+    next(&mut heard).await;
+
+    let replied = post(
+        &app,
+        &uri,
+        json!({"body": typed("Monday"), "reply_to": shown.id}),
+    )
+    .await;
+
+    assert_eq!(replied, StatusCode::OK);
+    next(&mut heard).await;
+    let kept = history(&pool, salon, ann, agent).await;
+    assert_eq!(kept.len(), 3);
+    assert_eq!((kept[0].id, kept[2].reply_to), (shown.id, Some(shown.id)));
+}
+
+dual!(the_greeting_can_be_replied_to_only_while_the_pair_has_no_member_message);
+async fn the_greeting_can_be_replied_to_only_while_the_pair_has_no_member_message(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let listener = Messaging::new(pool.clone(), broker, salon);
+    let (agent, ann) = (Uuid::now_v7(), Uuid::now_v7());
+    let _heard = messages(&greeter, Party::Member(agent));
+    let mut at_ann = messages(&listener, Party::Client(ann));
+    settle().await;
+    let shown = greeted(&greeter, &mut at_ann, ann, agent).await;
+    // nothing hears this broker, so the greeting is never stored
+    let quiet = Broker::new();
+    let app = app(pool.clone(), quiet.clone(), salon, ann);
+    let uri = format!("/api/v1/tenants/{salon}/members/{agent}/messages");
+    let reply = json!({"body": typed("Monday"), "reply_to": shown.id});
+    assert_eq!(
+        post(&app, &uri, json!({"body": typed("Hello")})).await,
+        StatusCode::OK
+    );
+
+    let before = post(&app, &uri, reply.clone()).await;
+    Messaging::new(pool.clone(), quiet, salon)
+        .send(
+            Surface::new().text("Which day?"),
+            Party::Member(agent),
+            Party::Client(ann),
+        )
+        .await
+        .unwrap();
+    let after = post(&app, &uri, reply).await;
+
+    assert_eq!((before, after), (StatusCode::OK, StatusCode::NOT_FOUND));
+}
+
+dual!(two_first_messages_sent_at_once_store_one_greeting);
+async fn two_first_messages_sent_at_once_store_one_greeting(pool: Db) {
+    let (broker, salon) = (Broker::new(), tenant(&pool, "Salon").await);
+    let greeter = Messaging::new(pool.clone(), broker.clone(), salon).with_greeting(welcome);
+    let (agent, ann) = (Uuid::now_v7(), Uuid::now_v7());
+    let mut heard = messages(&greeter, Party::Member(agent));
+    settle().await;
+    // both are stored before the member hears either, as when they are sent at once
+    let unheard = Messaging::new(pool.clone(), Broker::new(), salon);
+    for text in ["Hello", "Anyone there?"] {
+        unheard
+            .send(
+                Surface::new().text(text),
+                Party::Client(ann),
+                Party::Member(agent),
+            )
+            .await
+            .unwrap();
+    }
+    let topic = Topic::new(format!("tenants/{salon}/clients/{ann}/members/{agent}"));
+    let options = HistoryOptions {
+        since: None,
+        limit: None,
+    };
+    let both = History::new(pool.clone())
+        .fetch_history(&topic, &options)
+        .await
+        .unwrap();
+
+    for event in both {
+        broker.publish(event).await;
+    }
+    next(&mut heard).await;
+    next(&mut heard).await;
+
+    let senders = history(&pool, salon, ann, agent)
+        .await
+        .into_iter()
+        .map(|message| message.from)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        senders,
+        [Party::Member(agent), Party::Client(ann), Party::Client(ann)]
+    );
+}
+
 // ── A ready-made a2ui surface ───────────────────────────────────────────────────────────────────────────────────────
 
 dual!(a_ready_made_surface_is_sent_as_it_is_with_avatar_and_mark_on_the_message);

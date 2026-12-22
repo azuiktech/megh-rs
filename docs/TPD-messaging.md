@@ -311,6 +311,23 @@ chat.send(body, replyTo)   // ui/sdk Chat: send(body: unknown, reply_to?: string
 - Tests: `tests/messaging_broker_test.rs`: `reply` names the message, goes from its recipient to its sender and is in history; the browser's route keeps `reply_to` and refuses one of another pair. `ui/sdk/test/messaging.test.ts`: `send(body, reply_to)` posts it. `ui/a2ui/test/chat.test.ts`: Reply quotes the message above the composer and the typed text is sent with `reply_to`; a reply can be cancelled; a reply is drawn with a quote of the original, without the frame's avatar, time and labels.
 - Run live on Postgres in a browser: the agent's `reply` to a typed question was drawn with its quote; the visitor's Reply to that answer was sent with `reply_to` and heard by the agent; after a reload both replies kept their quotes from history.
 
+**The greeting's id (#392).** The greeting a client is shown and the one stored are one message: its id is a UUID v7 with the time of the client's id and, as its other bits, the client's id XOR the member's (`message.rs`, private). Nothing is written for it before the client's first message.
+
+- A `reply_to` of that id is kept while the pair has no member message, so the first message can answer the greeting; any other id not of the pair is still 404.
+- The greeting is stored when the pair has no message older than the answer, so two first messages sent at once store one greeting.
+- `<megh-chat>` draws a message id once: a second tab's `opened` publishes the greeting again.
+
+**A refused send (#392).** A send the server answers with a status outside 2xx is dropped from the queue; `Chat.send` then rejects and `send_event` stays silent. `<megh-chat>` puts back the typed text, the quoted message and the open surfaces, with no error text.
+
+```ts
+try { await chat.send(body, replyTo) }
+catch { /* refused: keep the text */ }
+```
+
+A message queued while offline and refused later is still lost: its `send` has already resolved.
+
+**Tests (#392).** `tests/messaging_identity_test.rs` or `tests/messaging_broker_test.rs`: a reply to the greeting shown is kept and stored, as the first message and after one; two first messages sent at once store one greeting; another unknown `reply_to` is 404. `ui/sdk/test/messaging.test.ts`: a refused send rejects and is not sent again; a refused event does not. `ui/a2ui/test/chat.test.ts`: a refused send puts back the text, the quote and the open surface; a message id heard twice is drawn once.
+
 ### A website's guest holds a bearer token (#345)
 
 A website is cross-site to the API, so a `SameSite=Lax` cookie is not sent from it, and a guest cookie replaced a signed-in member's `jwt_token` in the same browser. A website's guest therefore holds a bearer token, never a cookie, as Intercom, Zendesk and Chatwoot keep their visitor's identity on the website's own origin.
@@ -405,6 +422,7 @@ messaging.send(Surface::times("Pick a time", &slots).blocking(), agent, client).
 - [x] Rules 8 and 9: errors back to the sender, host catalogs (issue #385)
 - [x] The default look: bubbles, a frozen look for closed surfaces, the blocked box's placeholder (issue #385)
 - [x] Muting only what is off; the reaction row on hover or focus (issue #390)
+- [x] A reply to the greeting, and a refused send keeps the typed text (issue #392)
 - [ ] Entity components (#381)
 - [ ] One form of editable and fixed fields (#370)
 

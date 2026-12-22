@@ -226,6 +226,14 @@ pub(super) fn pair(from: Party, to: Party) -> Result<(Uuid, Uuid, &'static str),
     }
 }
 
+/// The id of a pair's greeting, shown and stored: a v7 of the time of the client's id, its other bits both ids' XOR.
+fn greeting_id(client: Uuid, member: Uuid) -> Uuid {
+    let millis = (client.as_u128() >> 80) as u64;
+    let bits = (client.as_u128() ^ member.as_u128()).to_be_bytes();
+    let rest = std::array::from_fn(|byte| bits[6 + byte]);
+    uuid::Builder::from_unix_timestamp_millis(millis, &rest).into_uuid()
+}
+
 /// What is kept of a message besides who sends it to whom and when.
 struct Draft {
     body: Value,
@@ -476,7 +484,11 @@ impl Messaging {
                     ..
                 }),
             ) => self.greet(greeting(), me, *from).await,
-            (Some(greeting), Delivery::Message(message)) => self.welcome(greeting(), message).await,
+            (Some(greeting), Delivery::Message(message))
+                if matches!(message.from, Party::Client(_)) =>
+            {
+                self.welcome(greeting(), message).await
+            }
             _ => Ok(()),
         };
         done.unwrap_or_else(|error| tracing::warn!(%error, "greeting"));
@@ -491,7 +503,7 @@ impl Messaging {
         client: Party,
     ) -> Result<(), MessagingError> {
         let (client_id, member_id, _) = pair(me, client)?;
-        let fresh = self.count(client_id, member_id).await? == 0;
+        let fresh = self.count_before(client_id, member_id, Uuid::max()).await? == 0;
         let Draft {
             body,
             avatar,
@@ -500,7 +512,7 @@ impl Messaging {
             metadata,
         } = self.draft(&greeting, me);
         let message = Message {
-            id: Uuid::now_v7(),
+            id: greeting_id(client_id, member_id),
             from: me,
             to: client,
             body,
@@ -524,18 +536,13 @@ impl Messaging {
     async fn welcome(&self, greeting: Surface, answer: &Message) -> Result<(), MessagingError> {
         let (client_id, member_id, _) = pair(answer.from, answer.to)?;
         let before = answer.created_at - chrono::Duration::milliseconds(1);
-        let id = Uuid::new_v7(uuid::Timestamp::from_unix(
-            uuid::NoContext,
-            before.timestamp() as u64,
-            before.timestamp_subsec_nanos(),
-        ));
-        match self.count(client_id, member_id).await? {
-            1 => self
+        match self.count_before(client_id, member_id, answer.id).await? {
+            0 => self
                 .insert(
                     self.draft(&greeting, answer.to),
                     (answer.to, answer.from),
                     None,
-                    id,
+                    greeting_id(client_id, member_id),
                     before,
                 )
                 .await
@@ -544,11 +551,18 @@ impl Messaging {
         }
     }
 
-    async fn count(&self, client: Uuid, member: Uuid) -> Result<i64, sqlx::Error> {
-        Db::query_scalar("SELECT count(*) FROM messages WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3")
+    /// How many messages of the pair are older than the one of id `before`.
+    async fn count_before(
+        &self,
+        client: Uuid,
+        member: Uuid,
+        before: Uuid,
+    ) -> Result<i64, sqlx::Error> {
+        Db::query_scalar("SELECT count(*) FROM messages WHERE tenant_id = $1 AND client_id = $2 AND member_id = $3 AND id < $4")
             .bind(self.tenant_id)
             .bind(client)
             .bind(member)
+            .bind(before)
             .fetch_one(&self.pool)
             .await
     }
@@ -580,7 +594,8 @@ impl Messaging {
         Ok(message)
     }
 
-    /// Keeps a message; one that answers another must answer a message of the same pair (`NotFound` otherwise).
+    /// Keeps a message; one that answers another must answer a message of the same pair, or the pair's greeting while no
+    /// member message is stored (`NotFound` otherwise).
     async fn insert(
         &self,
         draft: Draft,
@@ -595,12 +610,14 @@ impl Messaging {
             "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to, avatar, time, mark, mark_read, metadata)
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
              WHERE $8::uuid IS NULL OR EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND id = $8)
+                OR ($8 = $14 AND NOT EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND sender = 'member'))
              RETURNING *",
         )
         .sqlite(
             "INSERT INTO messages (tenant_id, id, client_id, member_id, sender, body, created_at, reply_to, avatar, time, mark, mark_read, metadata)
              SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
              WHERE $8 IS NULL OR EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND id = $8)
+                OR ($8 = $14 AND NOT EXISTS (SELECT 1 FROM messages WHERE tenant_id = $1 AND client_id = $3 AND member_id = $4 AND sender = 'member'))
              RETURNING *",
         )
         .bind(self.tenant_id)
@@ -616,6 +633,7 @@ impl Messaging {
         .bind(mark)
         .bind(mark_read)
         .bind(Column(draft.metadata))
+        .bind(greeting_id(client, member))
         .fetch_optional(&self.pool)
         .await?;
         row.ok_or(MessagingError::NotFound)

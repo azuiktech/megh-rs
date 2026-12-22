@@ -165,7 +165,7 @@ pub struct Notice {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Delivery {
-    Message(Message),
+    Message(Box<Message>),
     Event(Notice),
 }
 
@@ -289,7 +289,8 @@ impl Row {
             metadata: self.metadata.0,
             created_at: self.created_at,
         };
-        let data = serde_json::to_value(Delivery::Message(message.clone())).unwrap_or_default();
+        let data =
+            serde_json::to_value(Delivery::Message(Box::new(message.clone()))).unwrap_or_default();
         let event = Event::new(
             topic(self.tenant_id, Some(self.client_id), Some(self.member_id)),
             data,
@@ -443,7 +444,7 @@ impl Messaging {
                 .then(move |delivery| messaging.clone().greeted(me, delivery))
                 .for_each(move |delivery| {
                     match delivery {
-                        Delivery::Message(message) => listener(message),
+                        Delivery::Message(message) => listener(*message),
                         Delivery::Event(_) => (),
                     }
                     ready(())
@@ -513,7 +514,7 @@ impl Messaging {
         };
         let event = Event::new(
             topic(self.tenant_id, Some(client_id), Some(member_id)),
-            serde_json::to_value(Delivery::Message(message)).unwrap_or_default(),
+            serde_json::to_value(Delivery::Message(Box::new(message))).unwrap_or_default(),
         );
         OptionFuture::from(fresh.then(|| self.broker.publish(event))).await;
         Ok(())

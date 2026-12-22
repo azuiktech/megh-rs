@@ -2,13 +2,13 @@
 //
 // - A surface is drawn as sent, whatever its components' ids; the avatar, time and read mark are fields of the message,
 //   drawn around it, and a read notice carries the emoji of what was read.
-// - The open surface is the other side's surface in the newest message; a tap, anything the user sends, or a newer
-//   message closes it. A closed one stays on screen with its values; its inputs and postback buttons are `inert`, an
+// - The open surface is the other side's newest surface; a tap, a message the user sends, or a newer message that is
+//   not an update of it closes it; a reaction, typing or another signal closes nothing. A closed one stays on screen with its values; its inputs and postback buttons are `inert`, an
 //   `openUrl` button stays usable.
 // - While a surface with `megh_blocking` and a postback button is open, the typing box is off.
 // - A tap shows as the user's message: its `userMessage`, else the action's name.
 // - With `sendDataModel`, what the user sends while that surface is open carries `metadata.a2uiRendererDataModel`.
-// - A surface that cannot be drawn is answered once with a2ui's `error`.
+// - A surface that cannot be drawn is answered once with a2ui's `error`: none for one whose error is in the thread.
 // - A host page's own catalogs are drawn.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -233,6 +233,42 @@ describe('the open surface', () => {
     await vi.waitFor(() => expect(inert(go)).toBe(true));
   });
 
+  it('stays open through a reaction, typing and other signals', async () => {
+    const chat = await open();
+    hear(message('x1', 'member', surface('s1', button('Old'))));
+    hear(message('x2', 'member', surface('s2', button('New'), { blocking: true })));
+    const [old, current] = [await control(chat, 'x1', 'button'), await control(chat, 'x2', 'button')];
+    await vi.waitFor(() => expect(inert(old)).toBe(true));
+
+    // the user's own: typing in the box, and a reaction
+    composer(chat)!.dispatchEvent(new Event('input', { bubbles: true }));
+    [...item(chat, 'x2').querySelectorAll('button')].find(one => one.textContent === '👍')!.click();
+    const signals = ['typing_on', 'typing_off', 'opened', { read: 'x2' }, { reacted: { message: 'x2', emoji: '❤️' } }, { custom: { name: 'full_screen' } }, 'thinking_on'];
+    signals.forEach(signal => hear({ kind: 'event', from: { member: 'm1' }, to: { client: 'c1' }, signal }));
+
+    await vi.waitFor(() => expect(chat.querySelector('.thinking')).not.toBeNull());
+    expect(inert(current)).toBe(false);
+    expect(off(chat)).toBe(true);
+  });
+
+  it.each([
+    ['updateDataModel', { surfaceId: 's2', path: '/email', value: 'new@example.com' }],
+    ['updateComponents', { surfaceId: 's2', components: [{ id: 'email', component: 'TextField', label: 'Work email', value: { '@path': '/email' } }] }],
+  ])('stays open through a newer %s of it', async (kind, update) => {
+    const chat = await open();
+    hear(message('x1', 'member', surface('s1', button('Old'))));
+    hear(message('x2', 'member', form('s2', { dataModel: { email: 'old@example.com' } })));
+    const old = await control(chat, 'x1', 'button');
+    const input = await control<HTMLInputElement>(chat, 'x2', 'input');
+    await vi.waitFor(() => expect(inert(old)).toBe(true));
+
+    hear(message('x3', 'member', [{ version: '1.0', [kind]: update }]));
+
+    await vi.waitFor(() => expect(kind === 'updateDataModel' ? input.value : read(item(chat, 'x2'))).toContain(kind === 'updateDataModel' ? 'new@example.com' : 'Work email'));
+    expect(inert(controls(chat, 'x2', 'input')[0])).toBe(false);
+    expect(inert(controls(chat, 'x2', 'button')[0])).toBe(false);
+  });
+
   it('is never the user\'s own surface', async () => {
     const chat = await open();
     hear(message('x1', 'client', surface('s1', [{ ...emailField[0], id: 'root' }])));
@@ -408,6 +444,23 @@ describe('a surface the chat cannot draw', () => {
     hear(message('x2', 'member', text('s9', 'Anyway')));
     await vi.waitFor(() => expect(read(item(chat, 'x2'))).toContain('Anyway'));
     expect(sent.map(posted => posted.body)).toEqual([{ version: '1.0', error: expect.objectContaining({ surfaceId: 's1', code: expect.any(String), message: expect.any(String) }) }]);
+  });
+});
+
+describe('a broken surface whose error is in the thread', () => {
+  it('is not answered again after a reload', async () => {
+    await open();
+    const broken = (id: string) => surface(id, [{ id: 'root', component: 'Hologram' }]);
+    const answered = { version: '1.0', error: { code: 'VALIDATION_FAILED', surfaceId: 's1', path: '/components/0/component', message: 'Unknown component' } };
+
+    // history, as it arrives: a broken surface, the error already sent for it, and a broken one not yet answered
+    hear(message('x1', 'member', broken('s1')));
+    hear(message('x2', 'client', answered));
+    hear(message('x3', 'member', broken('s2')));
+
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(sent.map(posted => posted.body.error?.surfaceId)).toEqual(['s2']);
   });
 });
 

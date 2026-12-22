@@ -5,62 +5,14 @@
 // - A message's reaction picker and Reply are hidden until the pointer is over it or it has focus; each message is
 //   focusable (`tabindex="0"`), so a tap shows them.
 //
-// The test DOM computes a component's own `:host` styles, but does not match `:where()` around a descendant selector
-// and has no pointer, so the chat's stylesheet is read and cascaded here (every rule has no specificity, look.test.ts,
-// so the later one wins), with `:hover` and `:focus` stood in for by attributes.
+// The test DOM computes a component's own `:host` styles; the chat's stylesheet is read and cascaded, with `:hover` and
+// `:focus` stood in for by attributes (chat_dom.ts).
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChatElement } from '../src/chat';
-import '../src/chat';
+import { all, declared, hear, holders, item, message, open, stubServer, surface, text } from './chat_dom';
 
-const base = 'http://api.test/api/v1';
-const events = 'http://api.test/events';
-const basic = 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
-const topic = 'tenants/t1/clients/c1/members/m1';
-
-class FakeSource {
-  static made: FakeSource[] = [];
-  listeners: Record<string, ((event: MessageEvent) => void)[]> = {};
-  constructor(public url: string) {
-    FakeSource.made.push(this);
-  }
-  addEventListener(type: string, listener: (event: MessageEvent) => void) {
-    (this.listeners[type] ??= []).push(listener);
-  }
-  emit(type: string, data: unknown) {
-    (this.listeners[type] ?? []).forEach(listener => listener({ data: JSON.stringify(data) } as MessageEvent));
-  }
-  close() {}
-}
-
-beforeEach(() => {
-  FakeSource.made = [];
-  vi.stubGlobal('EventSource', FakeSource);
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(url.endsWith('/guests') ? JSON.stringify({ client_id: 'c1' }) : '{}', { status: 200 })));
-});
-
-// the head is left alone: the chat adds its stylesheet to the page once
-afterEach(() => {
-  document.body.innerHTML = '';
-  localStorage.clear();
-  vi.unstubAllGlobals();
-});
-
-async function open(): Promise<ChatElement> {
-  const before = FakeSource.made.length;
-  const chat = document.createElement('megh-chat') as ChatElement;
-  Object.entries({ base, events, tenant: 't1', member: 'm1' }).forEach(([name, value]) => chat.setAttribute(name, value));
-  document.body.append(chat);
-  await vi.waitFor(() => expect(FakeSource.made.length).toBeGreaterThan(before));
-  await chat.updateComplete;
-  return chat;
-}
-
-const surface = (id: string, components: unknown[], more: object = {}) => [
-  { version: '1.0', createSurface: { surfaceId: id, catalogId: basic, components, ...more } },
-];
-
-const text = (id: string, said: string) => surface(id, [{ id: 'root', component: 'Text', text: said }]);
+stubServer();
 
 const button = (id: string, action: unknown) => [
   { id, component: 'Button', child: `${id}t`, action },
@@ -78,18 +30,6 @@ const buttons = (id: string) =>
 const attachment = (id: string) =>
   surface(id, [{ id: 'root', component: 'Attachment', label: 'Photo', value: { '@path': '/files' } }], { dataModel: { files: [] }, catalogId: 'azuik.com:megh' });
 
-function message(id: string, from: 'member' | 'client', body: unknown) {
-  const [me, other] = from === 'member' ? [{ member: 'm1' }, { client: 'c1' }] : [{ client: 'c1' }, { member: 'm1' }];
-  return { kind: 'message', id, from: me, to: other, body, reply_to: null, reactions: [], avatar: null, time: null, mark: null, metadata: {}, created_at: '2026-12-22T10:00:00Z' };
-}
-
-const hear = (delivery: unknown) => FakeSource.made.at(-1)!.emit(topic, delivery);
-
-const item = (chat: ChatElement, id: string) => chat.querySelector(`li[data-message="${id}"]`) as HTMLElement;
-
-const all = (node: Node): Element[] =>
-  [...((node as Element).shadowRoot?.children ?? []), ...(node as Element).children].flatMap(child => [child, ...all(child)]);
-
 /** The controls of a message's surface, through the shadow roots. */
 async function controls(chat: ChatElement, id: string, selector: string, count = 1): Promise<HTMLElement[]> {
   const found = () => (item(chat, id) ? all(item(chat, id).querySelector('a2ui-surface') ?? item(chat, id)).filter(element => element.matches(selector)) : []);
@@ -106,77 +46,6 @@ function opacity(element: Element): number {
   if (!value) return 1;
   return value.endsWith('%') ? parseFloat(value) / 100 : parseFloat(value);
 }
-
-// ── The stylesheet ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-/** The style rules that always apply: none under a condition. */
-function rules(css: string): { selector: string; body: string }[] {
-  const found: { selector: string; body: string }[] = [];
-  let [depth, start, from] = [0, 0, 0];
-  for (let at = 0; at < css.length; at++) {
-    if (css[at] === '{' && depth++ === 0) from = at;
-    if (css[at] === ';' && depth === 0) start = at + 1;
-    if (css[at] !== '}' || --depth !== 0) continue;
-    const selector = css.slice(start, from).trim();
-    const body = css.slice(from + 1, at);
-    start = at + 1;
-    if (/^@(supports|layer)\b/.test(selector)) found.push(...rules(body));
-    else if (!selector.startsWith('@')) found.push({ selector, body });
-  }
-  return found;
-}
-
-const stylesheet = (): string =>
-  [...document.querySelectorAll('style[data-megh-chat]')].map(style => style.textContent ?? '').join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-
-/** The selector list split at its top-level commas. */
-function listed(selector: string): string[] {
-  const parts = [''];
-  let depth = 0;
-  for (const letter of selector) {
-    if (letter === '(') depth++;
-    if (letter === ')') depth--;
-    if (letter === ',' && depth === 0) parts.push('');
-    else parts[parts.length - 1] += letter;
-  }
-  return parts.map(part => part.trim());
-}
-
-/** The selectors without `:where()`, one for each choice in its list, as the test DOM can match them. */
-function plain(selector: string): string[] {
-  const from = selector.indexOf(':where(');
-  if (from < 0) return [selector];
-  let [depth, to] = [0, from + ':where'.length];
-  for (; to < selector.length; to++) {
-    if (selector[to] === '(') depth++;
-    if (selector[to] === ')' && --depth === 0) break;
-  }
-  return listed(selector.slice(from + ':where('.length, to)).flatMap(choice => plain(selector.slice(0, from) + choice + selector.slice(to + 1)));
-}
-
-function matches(element: Element, selector: string): boolean {
-  if (selector.includes('::')) return false;
-  return listed(selector)
-    .flatMap(plain)
-    .some(one => element.matches(one.replace(/:(hover|focus-within|focus-visible|focus)(?![\w-])/g, '[data-is-$1]')));
-}
-
-/** The declarations of the chat's stylesheet that reach the element itself. */
-function declared(element: Element): Map<string, string> {
-  const found = new Map<string, string>();
-  rules(stylesheet())
-    .filter(rule => matches(element, rule.selector))
-    .flatMap(rule => rule.body.split(';'))
-    .forEach(declaration => {
-      const colon = declaration.indexOf(':');
-      if (colon < 0) return;
-      found.set(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).replace('!important', '').trim());
-    });
-  return found;
-}
-
-/** The element and what holds it in the page, nearest first. */
-const holders = (element: Element): Element[] => (element.parentElement ? [element, ...holders(element.parentElement)] : [element]);
 
 /** Whether the chat's stylesheet keeps the element from being seen. */
 function hidden(element: Element): boolean {

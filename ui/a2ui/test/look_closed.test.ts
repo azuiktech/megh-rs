@@ -247,8 +247,8 @@ describe('a link button on a closed surface', () => {
     await vi.waitFor(() => expect(item(chat, 'x1').querySelector('a2ui-surface')!.hasAttribute('data-closed')).toBe(true));
 
     // every variable the button's own styles read, and what would dim it from around
-    const type = component(old).constructor as unknown as { elementStyles: { cssText?: string }[] };
-    const read = [...new Set(type.elementStyles.flatMap(style => (style.cssText ?? '').match(/--a2ui-[\w-]+/g) ?? []))];
+    const styles: { cssText?: string }[] = Reflect.get(component(old).constructor, 'elementStyles');
+    const read = [...new Set(styles.flatMap(style => (style.cssText ?? '').match(/--a2ui-[\w-]+/g) ?? []))];
     expect(read).toContain('--a2ui-button-background');
     const look = (control: HTMLElement) => {
       const around = holders(control).map(declared);

@@ -20,14 +20,6 @@ use uuid::Uuid;
 use validator::Validate;
 
 /// A type the library does not know: its own `sqlx::Type` is all it takes to store it.
-type Names = (
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-);
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type)]
 #[serde(transparent)]
 #[sqlx(transparent)]
@@ -240,6 +232,15 @@ async fn pause() {
     tokio::time::sleep(Duration::from_millis(20)).await;
 }
 
+/// One audit entry: action, actor id, old data, new data and record id.
+type AuditRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 async fn audit(
     db: &Db,
     table: &str,
@@ -248,7 +249,7 @@ async fn audit(
     let query = format!(
         "SELECT action, actor_id, old_data, new_data, record_id FROM {table} WHERE table_name = $1 ORDER BY id"
     );
-    let rows: Vec<Names> = Db::query_as(query)
+    let rows: Vec<AuditRow> = Db::query_as(query)
         .bind(entity)
         .fetch_all(db)
         .await
